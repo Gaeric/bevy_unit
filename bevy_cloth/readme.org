@@ -22,6 +22,13 @@
   =ClothPlugin= 安装插件，=Cloth= 声明布料，=FixedAttachment= 声明固定世界坐标挂点。
   =ClothStepSettings= 仍是初始化时读取的 per-cloth Component，运行时修改尚不生效。
 
+  Colored GS、Jacobi 和 VBD 默认按世界空间静止面积分配顶点质量：每个三角形将面积均分给三个角，
+  自由顶点按所得面积分配总质量 =particle_mass × 自由顶点数=。硬挂点保持零逆质量；
+  没有正面积的自由顶点会使初始化失败。需要复现等质量行为时，同时添加 =bevy_cloth::ClothUniformMass=；
+  此时每个自由顶点的质量都是 =particle_mass=。质量设置只在初始化时读取，不是面密度输入。
+  用 =cargo test -j 2 -p bevy_cloth --lib area_weighted_mass= 验证三种求解器的输入质量一致；
+  用无窗口数值探针验收求解步骤，GLB 场景用于检查模型接入和视觉回归，不以最终布形作为数值真值。
+
   添加 =Cloth= 时可同时添加 =ClothSolver::Jacobi=；省略则使用 =ClothSolver::ColoredGs=。
   两种策略求解同一套 XPBD 约束；运行时修改不会重建求解数据。
   Jacobi 每轮先按拉伸邻接表求解并写回，再按独立邻接表求解弯曲和可选 LRA。
@@ -128,7 +135,7 @@
 
   GPU 计时使用独立的 =bevy_cloth::debug::timing::ClothGpuTimings=。用 =set_target(Some(entity))=
   持续测一块布，用 =snapshot()= 读取统计；=set_target(None)= 关闭。整 tick 包含布料求解命令，
-  不含碰撞体的顶点变换／BVH refit、网格输出或绘制。VBD 峰值明细按 tick 累计静态接触刷新、
+  不含碰撞体的顶点变换／BVH refit、网格输出或绘制。VBD 峰值明细按 tick 累计接触候选刷新、
   顶点块求解和启用时的粒子自碰撞；未计时的预测等操作仍包含在总量里。Colored GS 和 Jacobi
   目前仅显示整 tick。与粒子抓取重叠的 tick 不计入统计。GPU 读回不阻塞，繁忙时可能漏测，
   所以平均和峰值仅代表已测样本；计时会增加 GPU 命令，不宜用它代替关掉计时后的性能基准。
@@ -148,8 +155,9 @@
   不改变 VBD 顶点块或 XPBD 原有调度。静止网格中已在直径范围内的粒子对不参与；
   不检测顶点–三角形、边–边或连续碰撞，也不处理不同 Cloth 实体间的接触。
 
-  静态法向接触：在布料上加 =ClothVbdContact { stiffness }=（N/m），在同组碰撞网格上加
-  =VbdStaticCollider=（自动补上 =MeshCollider=）。网格及世界变换须保持不变；不读取蒙皮结果。
+  外部法向接触：在布料上加 =ClothVbdContact { stiffness }=（N/m）。碰撞网格须与布料同组：
+  静态网格加 =VbdStaticCollider=（自动补上 =MeshCollider=），且网格及世界变换须保持不变；
+  蒙皮网格按下文添加 =MeshCollider + ComputeSkinning=，不需要 =VbdStaticCollider=。
   每轮 sweep 开始时用 BVH 为每个自由顶点选一个最近候选，不按预测穿透筛选；本轮固定候选点和单位法向，
   顶点求解时用当前位置计算有符号间隙，与 =Cloth::collision_margin= 比较。单侧用面绕序判定外侧，
   双侧选查询时所在的一侧；边角沿最近距离方向，距离为零时用面法向。
@@ -210,15 +218,19 @@
   #+end_src
   示例的第二个 compute pass 直接绑定输出，核对根节点不动、子骨骼旋转前后的三个顶点，
   以及未改姿态时版本不变。成功时打印 =Compute skinning GPU direct-read probe passed=。
-** 作为 XPBD 碰撞体
-  同时注册 =ComputeSkinningPlugin= 和 =ClothPlugin=，在实际的 =Mesh3d + SkinnedMesh= 实体上加
-  =MeshCollider + ComputeSkinning=。BVH refit 和接触查询直接绑定同一份 GPU 蒙皮输出；没有结果时跳过该碰撞体。
-  蒙皮接触只做法向响应；刚体碰撞及其摩擦不变。同一渲染帧中的多个固定 tick 共用这次提取的姿态，不做插值。
+** 作为布料碰撞体
+  Colored GS、Jacobi 和 VBD 共用同一份 GPU 蒙皮输出。注册 =ComputeSkinningPlugin= 和 =ClothPlugin=，
+  在实际的 =Mesh3d + SkinnedMesh= 实体上加 =MeshCollider + ComputeSkinning=，并与布料使用相同的
+  =CollisionGroup=（默认 0）。VBD 布料还须开启 =ClothVbdContact=（刚度大于零），蒙皮网格不需要 =VbdStaticCollider=。
+  BVH refit 和接触查询直接绑定当前输出；没有当前结果时跳过该碰撞体。同一渲染帧中的子步和固定 tick 共用当前姿态，不插值。
+  蒙皮只做离散法向响应，不施加切向摩擦；既有刚体接触和摩擦不变。
   #+begin_src bash
-    cargo run -j 2 -p bevy_cloth --example xpbd-skinned-collider
+    cargo run -j 2 -p bevy_cloth --example xpbd-skinned-collider -- --capture
+    cargo run -j 2 -p bevy_cloth --example xpbd-skinned-collider -- --jacobi --capture
+    cargo run -j 2 -p bevy_cloth --example xpbd-skinned-collider -- --vbd
   #+end_src
-  无窗口示例仅转动子骨骼，检查同一帧新位置的布料顶点从 =z=0.02= 推到 =z=0.10=，旧位置保持 =z=0.02=。
-  成功时打印 =XPBD skinned collider probe passed=。
+  无窗口示例检查转动子骨骼当帧，新位置的布料顶点从 =z=0.02= 推到 XPBD 的 =0.10= 或 VBD 的 =0.06=，
+  旧位置保持 =z=0.02=。VBD 还检查非零摩擦系数不会改变蒙皮接触时的切向位移。=--capture= 只支持 XPBD。
 * Record for AI
   - 本文件：项目入口、代码现状和运行方式。
   - [[file:plan.org][plan.org]]：协作约定、当前问题和下一步；不把所有未来功能都展开成任务。

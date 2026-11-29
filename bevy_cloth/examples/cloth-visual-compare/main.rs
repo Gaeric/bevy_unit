@@ -37,7 +37,8 @@ use std::{
 };
 
 use bevy_cloth::{
-    Cloth, ClothPlugin, ClothSolver, ClothStepSettings, ClothVbdMaterial, FixedAttachment,
+    Cloth, ClothPlugin, ClothSolver, ClothStepSettings, ClothUniformMass, ClothVbdMaterial,
+    FixedAttachment,
 };
 use cache::Reference;
 
@@ -176,6 +177,7 @@ fn rebuild_strips(
             NoFrustumCulling,
             RenderLayers::layer(index + 1),
             solver,
+            ClothUniformMass, // Match the per-vertex mass used by the Blender cache.
             Cloth {
                 particle_mass: reference.vertex_mass,
                 stretch_compliance: 0.001,

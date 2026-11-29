@@ -3,7 +3,8 @@ use bevy::{camera::visibility::NoFrustumCulling, prelude::*};
 use crate::{
     components::{
         Cloth, ClothDynamicAttachments, ClothExternalFriction, ClothLongRangeAttachments,
-        ClothSelfCollision, ClothSolver, ClothStepSettings, ClothVbdContact, ClothVbdMaterial,
+        ClothSelfCollision, ClothSolver, ClothStepSettings, ClothUniformMass, ClothVbdContact,
+        ClothVbdMaterial,
     },
     prepare::{
         ConstraintSchedule,
@@ -29,6 +30,7 @@ pub(crate) fn prepare_added_cloths(
             &ClothSolver,
             Option<&ClothVbdMaterial>,
             Option<&ClothVbdContact>,
+            Has<ClothUniformMass>,
             Option<&ClothDynamicAttachments>,
             Option<&ClothLongRangeAttachments>,
             Option<&ClothExternalFriction>,
@@ -46,6 +48,7 @@ pub(crate) fn prepare_added_cloths(
         solver,
         material,
         vbd_contact,
+        uniform_mass,
         dynamic,
         long_range,
         friction,
@@ -90,8 +93,11 @@ pub(crate) fn prepare_added_cloths(
             config,
             pins,
             mesh_solver,
-            long_range.copied(),
-            self_collision.copied(),
+            super::mesh::MeshFeatures {
+                uniform_mass,
+                long_range: long_range.copied(),
+                self_collision: self_collision.copied(),
+            },
         ) {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -125,6 +131,7 @@ pub(crate) fn prepare_added_cloths(
             bend = prepared.bend_constraints.len(),
             bend_colors,
             vertex_colors,
+            uniform_mass,
             fixed = config.attachments.len(),
             dynamic = pins.len(),
             tethers = prepared.tethers.len(),

@@ -324,6 +324,7 @@ fn check_scene_ready(
             "solve_vbd_color",
             "reset_vbd_contacts",
             "gather_vbd_contacts",
+            "gather_vbd_skinned_contacts",
         ],
     };
     let required = common

@@ -214,23 +214,86 @@ fn build_normal_adjacency(particle_count: usize, indices: &[u32]) -> (Vec<u32>, 
     (offsets, pairs)
 }
 
+/// Lump each rest triangle's mass to its corners, normalized over free vertices.
+fn apply_area_weighted_mass(
+    particles: &mut [Particle],
+    indices: &[u32],
+    anchors: &BTreeSet<u32>,
+    mean_mass: f32,
+) -> Result<(), String> {
+    let free_count = particles.len() - anchors.len();
+    if free_count == 0 {
+        return Ok(());
+    }
+
+    let mut areas = vec![0.0_f64; particles.len()];
+    for triangle in indices.chunks_exact(3) {
+        let [a, b, c] = [triangle[0], triangle[1], triangle[2]]
+            .map(|id| Vec3::from_array(particles[id as usize].position).as_dvec3());
+        let corner_area = (b - a).cross(c - a).length() / 6.0;
+        for &vertex in triangle {
+            areas[vertex as usize] += corner_area;
+        }
+    }
+    let free_areas = areas
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(i, _)| !anchors.contains(&(*i as u32)));
+    let total_mass = f64::from(mean_mass) * free_count as f64;
+    let free_area: f64 = free_areas.clone().map(|(_, area)| area).sum();
+    for (i, area) in free_areas {
+        if !area.is_finite() || area <= 0.0 {
+            return Err(format!(
+                "cloth free vertex {i} must have positive finite rest area"
+            ));
+        }
+        let mass = (total_mass * (area / free_area)) as f32;
+        let inv_mass = mass.recip();
+        if !mass.is_finite() || !inv_mass.is_finite() || inv_mass <= 0.0 {
+            return Err(format!(
+                "cloth area-weighted mass for vertex {i} exceeds f32 range"
+            ));
+        }
+        particles[i].inv_mass = inv_mass;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct MeshFeatures {
+    pub uniform_mass: bool,
+    pub long_range: Option<ClothLongRangeAttachments>,
+    pub self_collision: Option<ClothSelfCollision>,
+}
+
 /// Prepare particles, constraints and the selected solver schedule.
-pub(crate) fn prepare_mesh(
+pub(super) fn prepare_mesh(
     mesh: &Mesh,
     transform: &GlobalTransform,
     config: &Cloth,
     dynamic: &[DynamicAttachment],
     solver: impl Into<MeshSolver>,
-    long_range: Option<ClothLongRangeAttachments>,
-    self_collision: Option<ClothSelfCollision>,
+    MeshFeatures {
+        uniform_mass,
+        long_range,
+        self_collision,
+    }: MeshFeatures,
 ) -> Result<PreparedCloth, String> {
     let solver = solver.into();
     let (positions, indices) = validate_inputs(mesh, transform, config)?;
     let anchors = validate_attachments(positions.len(), config, dynamic)?;
 
     // Preserve source vertex indices and convert positions to world space.
-    let inv_mass = config.particle_mass.recip();
-
+    let inv_mass = if uniform_mass {
+        let inv_mass = config.particle_mass.recip();
+        if !inv_mass.is_finite() || inv_mass <= 0.0 {
+            return Err("cloth inverse mass must be positive and finite".into());
+        }
+        inv_mass
+    } else {
+        0.0 // Replaced below for all free particles.
+    };
     let mut particles: Vec<Particle> = positions
         .iter()
         .map(|position| Particle {
@@ -238,10 +301,10 @@ pub(crate) fn prepare_mesh(
             inv_mass,
         })
         .collect();
+    if !uniform_mass {
+        apply_area_weighted_mass(&mut particles, &indices, &anchors, config.particle_mass)?;
+    }
 
-    let self_collision = self_collision
-        .map(|settings| PreparedSelfCollision::new(settings, &particles))
-        .transpose()?;
     let (stretch_constraints, bend_constraints, tethers, schedule) = match solver {
         MeshSolver::Xpbd(solver) => {
             prepare_xpbd(&particles, &indices, &anchors, config, solver, long_range)?
@@ -257,9 +320,6 @@ pub(crate) fn prepare_mesh(
                 return Err(
                     "VBD stiffnesses, membrane stiffness sum and damping must be finite and nonnegative".into(),
                 );
-            }
-            if !inv_mass.is_finite() || inv_mass == 0.0 {
-                return Err("VBD inverse mass must be positive and finite".into());
             }
             if long_range.is_some() {
                 return Err("VBD does not yet support LRA".into());
@@ -277,6 +337,10 @@ pub(crate) fn prepare_mesh(
             )
         }
     };
+
+    let self_collision = self_collision
+        .map(|settings| PreparedSelfCollision::new(settings, &particles))
+        .transpose()?;
 
     // Pin targets affect the initial state, not the rest geometry. A dynamic
     // pin starts at its rest position until a valid target has been sampled.
@@ -446,8 +510,7 @@ mod tests {
                 },
                 contact_stiffness: 0.0,
             },
-            None,
-            None,
+            MeshFeatures::default(),
         )
         .unwrap();
         let ConstraintSchedule::Vbd { rest, .. } = &prepared.schedule else {
@@ -465,6 +528,96 @@ mod tests {
     }
 
     #[test]
+    fn area_weighted_mass_is_the_same_for_all_solvers() {
+        let mesh = hinge_mesh().with_inserted_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+        );
+        let transform = GlobalTransform::from(Transform::from_scale(Vec3::new(1.0, 2.0, 1.0)));
+        let mut config = config();
+        config.attachments.push(FixedAttachment {
+            particle: 2,
+            position: Vec3::new(0.0, 2.0, 5.0),
+        });
+        let features = || MeshFeatures {
+            self_collision: Some(ClothSelfCollision {
+                diameter: 0.125,
+                friction: 0.0,
+                neighbor_capacity: 4,
+            }),
+            ..default()
+        };
+        let prepare = |solver, features| {
+            prepare_mesh(&mesh, &transform, &config, &[], solver, features).unwrap()
+        };
+        let vbd = || MeshSolver::Vbd {
+            material: ClothVbdMaterial::default(),
+            contact_stiffness: 0.0,
+        };
+        let free_weights = |cloth: &PreparedCloth| [0, 1, 3].map(|i| cloth.particles[i].inv_mass);
+        let gs = prepare(ClothSolver::ColoredGs.into(), features());
+        let weights = free_weights(&gs);
+        // World-space triangle areas are 1 and 1/2, so free vertices have area ratio 3:3:1.
+        let masses = weights.map(f32::recip);
+        for (actual, expected) in masses.into_iter().zip([9.0 / 7.0, 9.0 / 7.0, 3.0 / 7.0]) {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+        assert!((masses.iter().sum::<f32>() - 3.0).abs() < 1e-6);
+        let jacobi = prepare(ClothSolver::Jacobi.into(), features());
+        let vbd_weighted = prepare(vbd(), features());
+        for cloth in [&gs, &jacobi, &vbd_weighted] {
+            assert_eq!(free_weights(cloth), weights);
+            assert_eq!(cloth.particles[2].inv_mass, 0.0);
+            assert_eq!(cloth.particles[2].position, [0.0, 2.0, 5.0]);
+            assert!(cloth.self_collision.is_some());
+        }
+
+        for solver in [
+            ClothSolver::ColoredGs.into(),
+            ClothSolver::Jacobi.into(),
+            vbd(),
+        ] {
+            let equal = prepare(
+                solver,
+                MeshFeatures {
+                    uniform_mass: true,
+                    ..features()
+                },
+            );
+            assert_eq!(free_weights(&equal), [1.0; 3]);
+            assert_eq!(equal.particles[2].inv_mass, 0.0);
+        }
+    }
+
+    #[test]
+    fn area_weighted_mass_rejects_an_unreferenced_free_vertex() {
+        let mesh = hinge_mesh().with_inserted_indices(Indices::U32(vec![2, 0, 1]));
+        let prepare = |features| {
+            prepare_mesh(
+                &mesh,
+                &GlobalTransform::IDENTITY,
+                &config(),
+                &[],
+                ClothSolver::default(),
+                features,
+            )
+        };
+        let error = prepare(MeshFeatures::default()).unwrap_err();
+        assert!(error.contains("free vertex 3"));
+        let cloth = prepare(MeshFeatures {
+            uniform_mass: true,
+            ..default()
+        })
+        .unwrap();
+        assert_eq!(cloth.particles[3].inv_mass, 1.0);
+    }
+
+    #[test]
     fn colored_gs_keeps_hinge_edges_in_first_fit_dispatch_order() {
         let prepared = prepare_mesh(
             &hinge_mesh(),
@@ -472,8 +625,7 @@ mod tests {
             &config(),
             &[],
             ClothSolver::default(),
-            None,
-            None,
+            MeshFeatures::default(),
         )
         .unwrap();
         assert!(prepared.tethers.is_empty());
@@ -513,8 +665,7 @@ mod tests {
             &config,
             &[],
             ClothSolver::ColoredGs,
-            None,
-            None,
+            MeshFeatures::default(),
         )
         .unwrap();
         assert_eq!(prepared.bend_constraints.len(), 1);
@@ -552,8 +703,7 @@ mod tests {
                 &config,
                 &[],
                 solver,
-                None,
-                None,
+                MeshFeatures::default(),
             )
             .unwrap()
         };
@@ -601,8 +751,10 @@ mod tests {
                 &config,
                 &[],
                 solver,
-                long_range,
-                None,
+                MeshFeatures {
+                    long_range,
+                    ..default()
+                },
             )
             .unwrap()
         };
@@ -651,8 +803,10 @@ mod tests {
                 &config,
                 &pins,
                 solver,
-                Some(ClothLongRangeAttachments { compliance: 0.0 }),
-                None,
+                MeshFeatures {
+                    long_range: Some(ClothLongRangeAttachments { compliance: 0.0 }),
+                    ..default()
+                },
             )
             .unwrap();
             assert_eq!(prepared.particles[2].inv_mass, 0.0);
@@ -710,8 +864,7 @@ mod tests {
                 &config,
                 &[],
                 ClothSolver::default(),
-                None,
-                None,
+                MeshFeatures::default(),
             )
             .unwrap_err();
             assert!(error.contains("bend_compliance"));

@@ -25,8 +25,8 @@ use bevy::{
 };
 use bevy_cloth::{
     Cloth, ClothDynamicAttachments, ClothExternalFriction, ClothPlugin, ClothSelfCollision,
-    ClothSolver, ClothStepSettings, ClothVbdContact, ClothVbdMaterial, DynamicAttachment,
-    FixedAttachment, VbdStaticCollider,
+    ClothSolver, ClothStepSettings, ClothUniformMass, ClothVbdContact, ClothVbdMaterial,
+    DynamicAttachment, FixedAttachment, VbdStaticCollider,
 };
 use std::{
     thread,
@@ -461,6 +461,7 @@ fn pipelines_ready(app: &App) -> bool {
         "solve_vbd_color",
         "reset_vbd_contacts",
         "gather_vbd_contacts",
+        "gather_vbd_skinned_contacts",
         "xpbd collider transform_vertices",
         "xpbd collider refit_leaves",
         "xpbd collider refit_internal",
@@ -522,6 +523,7 @@ fn spawn_case(
                 collision_margin: 0.0,
                 double_sided: false,
             },
+            ClothUniformMass, // The hand-calculated probes use 1 kg per free vertex.
             ClothSolver::Vbd,
             material,
             ClothStepSettings {
