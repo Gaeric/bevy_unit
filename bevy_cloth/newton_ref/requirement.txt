@@ -1,0 +1,3 @@
+# Python 3.11+. The Blender exporter runs separately inside Blender.
+newton[examples]==1.8.0
+numpy
