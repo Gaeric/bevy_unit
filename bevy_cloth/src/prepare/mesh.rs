@@ -339,7 +339,10 @@ pub(super) fn prepare_mesh(
     };
 
     let self_collision = self_collision
-        .map(|settings| PreparedSelfCollision::new(settings, &particles))
+        .map(|settings| {
+            let vbd = matches!(schedule, ConstraintSchedule::Vbd { .. });
+            PreparedSelfCollision::new(settings, &particles, vbd)
+        })
         .transpose()?;
 
     // Pin targets affect the initial state, not the rest geometry. A dynamic

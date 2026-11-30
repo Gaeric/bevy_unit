@@ -43,7 +43,8 @@ struct Params {
     diameter: f32,
     friction: f32,
     cell_width: f32,
-    padding: [u32; 2],
+    search_radius: f32,
+    padding: u32,
 }
 
 /// Captured before fixed targets are applied. No pair matrix is stored.
@@ -55,7 +56,7 @@ pub(crate) struct PreparedSelfCollision {
 }
 
 impl PreparedSelfCollision {
-    pub fn new(settings: ClothSelfCollision, particles: &[Particle]) -> Result<Self, String> {
+    pub fn new(settings: ClothSelfCollision, particles: &[Particle], vbd: bool) -> Result<Self, String> {
         let ClothSelfCollision { diameter, friction, neighbor_capacity } = settings;
         let cell_width = 2.0 * diameter;
         if !diameter.is_normal() || diameter <= 0.0 || !cell_width.is_finite() {
@@ -88,9 +89,12 @@ impl PreparedSelfCollision {
             }
             rest_positions.push([x, y, z, 0.0]);
         }
+        // Keep the old cell width and valid-coordinate domain. The VBD search
+        // spans 0.625 cells, still within the 27-cell stencil including rounding.
+        let search_radius = if vbd { 1.25 * diameter } else { diameter };
         Ok(Self {
             params: Params { particle_count, bucket_count: particle_count, capacity, diameter,
-                friction, cell_width, padding: [0; 2] },
+                friction, cell_width, search_radius, padding: 0 },
             rest_positions,
             candidate_words,
         })
@@ -148,6 +152,7 @@ pub(crate) struct SelfCollision {
     count: BindGroup,
     scatter: BindGroup,
     candidates: BindGroup,
+    wide_to_active: Option<BindGroup>,
     gather: BindGroup,
     apply: BindGroup,
     scan: Vec<ScanLevel>,
@@ -208,11 +213,20 @@ impl SelfCollision {
         let (scan, offsets) = create_scan_levels(device, cache, pipeline, &counts, params.bucket_count);
         let bind = |stage: &Stage, buffers: &[&Buffer]| stage.bind(device, cache, buffers);
         let particles = &cloth.particles;
+        let (candidates, wide_to_active) = if params.search_radius > params.diameter {
+            let wide = allocate_storage(device, "VBD self-contact wide rows", candidate_bytes);
+            let search = bind(&pipeline.wide_rows, &[&uniform, particles, &counts, &offsets, &ids, &rest, &wide]);
+            let filter = bind(&pipeline.active_rows, &[&uniform, particles, &counts, &offsets, &ids, &rest, &rows, stats, &wide]);
+            (search, Some(filter))
+        } else {
+            (bind(&pipeline.candidates, &[&uniform, particles, &counts, &offsets, &ids, &rest, &rows, stats]), None)
+        };
         Ok(Self {
             clear: bind(&pipeline.clear, &[&uniform, &counts, &cursors, stats]),
             count: bind(&pipeline.count, &[&uniform, particles, &counts, stats]),
             scatter: bind(&pipeline.scatter, &[&uniform, particles, &cursors, &offsets, &ids]),
-            candidates: bind(&pipeline.candidates, &[&uniform, particles, &counts, &offsets, &ids, &rest, &rows, stats]),
+            candidates,
+            wide_to_active,
             gather: bind(&pipeline.gather, &[&uniform, particles, &cloth.previous_positions, &rest, &rows, &corrections]),
             apply: bind(&pipeline.apply, &[&uniform, &corrections, particles, stats]),
             scan,
@@ -227,6 +241,10 @@ impl SelfCollision {
         cache: &'a PipelineCache,
         pipeline: &SelfCollisionPipeline,
     ) -> Option<SelfCollisionStep<'a>> {
+        let (candidates, wide_to_active) = match &self.wide_to_active {
+            Some(group) => (pipeline.wide_rows.ready(cache)?, Some((pipeline.active_rows.ready(cache)?, group))),
+            None => (pipeline.candidates.ready(cache)?, None),
+        };
         Some(SelfCollisionStep {
             cloth: self,
             clear: pipeline.clear.ready(cache)?,
@@ -234,7 +252,8 @@ impl SelfCollision {
             scan_blocks: pipeline.scan_blocks.ready(cache)?,
             add_offsets: pipeline.add_offsets.ready(cache)?,
             scatter: pipeline.scatter.ready(cache)?,
-            candidates: pipeline.candidates.ready(cache)?,
+            candidates,
+            wide_to_active,
             gather: pipeline.gather.ready(cache)?,
             apply: pipeline.apply.ready(cache)?,
         })
@@ -249,6 +268,7 @@ pub(crate) struct SelfCollisionStep<'a> {
     add_offsets: &'a ComputePipeline,
     scatter: &'a ComputePipeline,
     candidates: &'a ComputePipeline,
+    wide_to_active: Option<(&'a ComputePipeline, &'a BindGroup)>,
     gather: &'a ComputePipeline,
     apply: &'a ComputePipeline,
 }
@@ -274,6 +294,9 @@ impl SelfCollisionStep<'_> {
     pub fn project_contacts(&self, pass: &mut ComputePass<'_>) {
         let cloth = self.cloth;
         let groups = cloth.particle_workgroups;
+        if let Some((pipeline, group)) = self.wide_to_active {
+            dispatch(pass, pipeline, group, groups);
+        }
         dispatch(pass, self.gather, &cloth.gather, groups);
         dispatch(pass, self.apply, &cloth.apply, groups);
         cloth.telemetry.dirty.store(true, Ordering::Relaxed);

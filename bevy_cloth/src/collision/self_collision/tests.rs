@@ -61,6 +61,12 @@ struct Candidates {
 }
 
 fn hash_candidates(points: &[Point], diameter: f32, buckets: usize, capacity: usize) -> Candidates {
+    hash_with_radius(points, diameter, diameter, buckets, capacity).0
+}
+
+fn hash_with_radius(
+    points: &[Point], diameter: f32, radius: f32, buckets: usize, capacity: usize,
+) -> (Candidates, Vec<bool>) {
     let cells: Vec<_> = points.iter().map(|p| cell(p.current, diameter)).collect();
     let mut counts = vec![0; buckets];
     for &key in cells.iter().flatten() {
@@ -82,6 +88,7 @@ fn hash_candidates(points: &[Point], diameter: f32, buckets: usize, capacity: us
         overflow_rows: 0,
         invalid_particles: cells.iter().filter(|key| key.is_none()).count(),
     };
+    let mut complete: Vec<_> = cells.iter().map(Option::is_some).collect();
     for (i, key) in cells.iter().enumerate() {
         let Some([x, y, z]) = *key else { continue; };
         let mut required = 0;
@@ -94,7 +101,7 @@ fn hash_candidates(points: &[Point], diameter: f32, buckets: usize, capacity: us
                     for &j in &ids[offsets[k]..offsets[k] + counts[k]] {
                         if i == j || cells[j] != Some(target)
                             || (points[i].inv_mass == 0.0 && points[j].inv_mass == 0.0)
-                            || ratio_squared(points[i].current - points[j].current, diameter) >= 1.0
+                            || ratio_squared(points[i].current - points[j].current, radius) >= 1.0
                             || ratio_squared(points[i].rest - points[j].rest, diameter) <= 1.0
                         {
                             continue;
@@ -109,10 +116,11 @@ fn hash_candidates(points: &[Point], diameter: f32, buckets: usize, capacity: us
                 }
             }
         }
+        complete[i] = required <= capacity;
         out.max_required = out.max_required.max(required);
         out.overflow_rows += (required > capacity) as usize;
     }
-    out
+    (out, complete)
 }
 
 fn brute_force(points: &[Point], diameter: f64, capacity: usize) -> Candidates {
@@ -166,6 +174,35 @@ fn counting_hash_matches_brute_force_with_aliases_and_overflow() {
         for capacity in [1, 2, 7] {
             assert_eq!(hash_candidates(&points, 1.0, buckets, capacity), brute_force(&points, 1.0, capacity));
         }
+    }
+}
+
+#[test]
+fn vbd_wide_rows_reconstruct_legacy_counts_and_ids_before_gather() {
+    let points = [
+        point(1.125, 0.0, 1.0), // Low-ID slack-only neighbor of 1.
+        point(0.0, 2.0, 1.0),
+        point(-0.875, 4.0, 1.0), // Actual neighbor of 1, displaced at capacity 1.
+        point(1.0, 2.5, 1.0), // Rest-excluded from 1, despite the wide search.
+        point(f32::NAN, 8.0, 1.0),
+        point(1.0, 12.0, 1.0), // Exactly at the response boundary for 1.
+    ];
+    for cap in [1, 2, 3, 5] {
+        let (wide, complete) = hash_with_radius(&points, 1.0, 1.25, 1, cap);
+        let exact = hash_candidates(&points, 1.0, 1, cap);
+        assert!(!complete[4]);
+        assert_eq!(complete[1], cap >= 3);
+        if cap == 1 {
+            assert_eq!(wide.rows[1], [0]);
+            assert_eq!(exact.rows[1], [2]);
+        }
+        let active: Vec<Vec<_>> = wide.rows.iter().enumerate().map(|(i, row)| {
+            if !complete[i] { return exact.rows[i].clone(); }
+            row.iter().copied().filter(|&j| {
+                ratio_squared(points[i].current - points[j].current, 1.0) < 1.0
+            }).collect()
+        }).collect();
+        assert_eq!(active, brute_force(&points, 1.0, cap).rows);
     }
 }
 
@@ -249,13 +286,17 @@ fn pair_relative_friction_is_capped_before_inverse_mass_split() {
 #[test]
 fn preparation_keeps_raw_rest_positions_and_bounds_candidate_indices() {
     let particles = [Particle { position: [2.0, 3.0, 4.0], inv_mass: 1.0 }; 2];
-    let prepared = PreparedSelfCollision::new(ClothSelfCollision {
-        diameter: 0.125, friction: 0.5, neighbor_capacity: u32::MAX,
-    }, &particles).expect("capacity clamps to the number of other particles");
+    let config = ClothSelfCollision { diameter: 0.125, friction: 0.5, neighbor_capacity: u32::MAX };
+    let prepared = PreparedSelfCollision::new(config, &particles, false)
+        .expect("capacity clamps to the number of other particles");
+    let vbd = PreparedSelfCollision::new(config, &particles, true).expect("valid VBD settings");
+    assert_eq!(prepared.params.search_radius, config.diameter);
+    assert_eq!(vbd.params.search_radius, 1.25 * config.diameter);
+    assert_eq!(vbd.params.cell_width, prepared.params.cell_width);
     assert_eq!(prepared.params.capacity, 1);
     assert_eq!(prepared.candidate_words, 4);
     assert_eq!(prepared.rest_positions, [[2.0, 3.0, 4.0, 0.0]; 2]);
     assert!(PreparedSelfCollision::new(ClothSelfCollision {
         diameter: 0.125, friction: 0.5, neighbor_capacity: 0,
-    }, &particles).is_err());
+    }, &particles, false).is_err());
 }

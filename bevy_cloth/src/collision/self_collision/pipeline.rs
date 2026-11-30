@@ -52,6 +52,8 @@ pub(crate) struct SelfCollisionPipeline {
     pub(super) add_offsets: Stage,
     pub(super) scatter: Stage,
     pub(super) candidates: Stage,
+    pub(super) wide_rows: Stage,
+    pub(super) active_rows: Stage,
     pub(super) gather: Stage,
     pub(super) apply: Stage,
     // Bevy's WESL resolver needs shader imports loaded with live handles.
@@ -98,6 +100,13 @@ pub(crate) fn init_self_collision_pipeline(
         candidates: queue(&hash, "find_candidates", &[
             params, particle_snapshot, bucket_counts, offsets, bucket_ids, read(6, VECTOR),
             write(7, WORD), stats,
+        ]),
+        wide_rows: queue(&hash, "find_wide_rows", &[
+            params, particle_snapshot, bucket_counts, offsets, bucket_ids, read(6, VECTOR), write(7, WORD),
+        ]),
+        active_rows: queue(&hash, "build_active_rows", &[
+            params, particle_snapshot, bucket_counts, offsets, bucket_ids, read(6, VECTOR),
+            write(7, WORD), stats, read(9, WORD),
         ]),
         gather: queue(&contact, "gather_self_contact", &[
             params, particle_snapshot, read(2, VECTOR), read(3, VECTOR), read(4, WORD), write(5, VECTOR),

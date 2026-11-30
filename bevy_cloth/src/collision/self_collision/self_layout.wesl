@@ -6,7 +6,7 @@ struct SelfContactParams {
     diameter: f32,
     friction: f32,
     cell_width: f32,
-    pad0: u32,
+    search_radius: f32,
     pad1: u32,
 };
 
