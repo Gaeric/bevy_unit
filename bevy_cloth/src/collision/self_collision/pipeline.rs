@@ -8,7 +8,7 @@ use bevy::{
             BufferBindingType, CachedComputePipelineId, ComputePipeline, ComputePipelineDescriptor,
             PipelineCache, ShaderStages,
         },
-        renderer::RenderDevice,
+        renderer::{RenderAdapter, RenderDevice},
     },
 };
 use std::{mem::size_of, num::NonZeroU64};
@@ -44,16 +44,22 @@ impl Stage {
     }
 }
 
+pub(super) struct CachePipelines {
+    pub(super) check: Stage,
+    pub(super) decide: Stage,
+    pub(super) wide_rows: Stage,
+    pub(super) active_rows: Stage,
+}
+
 #[derive(Resource)]
 pub(crate) struct SelfCollisionPipeline {
+    pub(super) neighbor_cache: Option<CachePipelines>,
     pub(super) clear: Stage,
     pub(super) count: Stage,
     pub(super) scan_blocks: Stage,
     pub(super) add_offsets: Stage,
     pub(super) scatter: Stage,
     pub(super) candidates: Stage,
-    pub(super) wide_rows: Stage,
-    pub(super) active_rows: Stage,
     pub(super) gather: Stage,
     pub(super) apply: Stage,
     // Bevy's WESL resolver needs shader imports loaded with live handles.
@@ -63,11 +69,14 @@ pub(crate) struct SelfCollisionPipeline {
 pub(crate) fn init_self_collision_pipeline(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
+    adapter: Res<RenderAdapter>,
+    device: Res<RenderDevice>,
     cache: Res<PipelineCache>,
 ) {
     let common = asset_server.load("embedded://bevy_cloth/collision/self_collision/self_layout.wesl");
     let particle_layout = asset_server.load("embedded://bevy_cloth/solver/layout.wesl");
     let hash = asset_server.load("embedded://bevy_cloth/collision/self_collision/hash.wesl");
+    let reuse = asset_server.load("embedded://bevy_cloth/collision/self_collision/reuse.wesl");
     let scan = asset_server.load("embedded://bevy_cloth/collision/self_collision/scan.wesl");
     let contact = asset_server.load("embedded://bevy_cloth/collision/self_collision/contact.wesl");
 
@@ -91,7 +100,22 @@ pub(crate) fn init_self_collision_pipeline(
     let cursors = write(3, WORD);
     let offsets = read(4, WORD);
     let bucket_ids = write(5, WORD);
+    // The active-row fallback binds eight storage buffers; the direct path needs seven.
+    let supports_cache = device.limits().max_storage_buffers_per_shader_stage >= 8
+        && adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
+    let neighbor_cache = supports_cache.then(|| CachePipelines {
+        check: queue(&reuse, "check_wide_rows", &[params, particle_snapshot, read(2, VECTOR), write(3, WORD)]),
+        decide: queue(&reuse, "set_build_dispatches", &[params, write(3, WORD), write(4, WORD), stats]),
+        wide_rows: queue(&hash, "find_wide_rows", &[
+            params, particle_snapshot, bucket_counts, offsets, bucket_ids, read(6, VECTOR), write(7, WORD), write(10, VECTOR),
+        ]),
+        active_rows: queue(&hash, "build_active_rows", &[
+            params, particle_snapshot, bucket_counts, offsets, bucket_ids, read(6, VECTOR),
+            write(7, WORD), stats, read(9, WORD),
+        ]),
+    });
     commands.insert_resource(SelfCollisionPipeline {
+        neighbor_cache,
         clear: queue(&hash, "clear_hash", &[params, bucket_counts, cursors, stats]),
         count: queue(&hash, "count_hash", &[params, particle_snapshot, bucket_counts, stats]),
         scan_blocks: queue(&scan, "scan_blocks", &[read(0, WORD), write(1, WORD), write(2, WORD)]),
@@ -100,13 +124,6 @@ pub(crate) fn init_self_collision_pipeline(
         candidates: queue(&hash, "find_candidates", &[
             params, particle_snapshot, bucket_counts, offsets, bucket_ids, read(6, VECTOR),
             write(7, WORD), stats,
-        ]),
-        wide_rows: queue(&hash, "find_wide_rows", &[
-            params, particle_snapshot, bucket_counts, offsets, bucket_ids, read(6, VECTOR), write(7, WORD),
-        ]),
-        active_rows: queue(&hash, "build_active_rows", &[
-            params, particle_snapshot, bucket_counts, offsets, bucket_ids, read(6, VECTOR),
-            write(7, WORD), stats, read(9, WORD),
         ]),
         gather: queue(&contact, "gather_self_contact", &[
             params, particle_snapshot, read(2, VECTOR), read(3, VECTOR), read(4, WORD), write(5, VECTOR),

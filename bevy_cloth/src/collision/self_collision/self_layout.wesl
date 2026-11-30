@@ -30,6 +30,12 @@ fn largest_component(value: vec3<f32>) -> f32 {
     return max(magnitude.x, max(magnitude.y, magnitude.z));
 }
 
+fn valid_cell(scaled: vec3<f32>) -> bool {
+    // Check before converting to i32. The bound and the 2*diameter cell width
+    // leave room for f32 rounding without missing pairs across cell boundaries.
+    return finite3(scaled) && all(abs(scaled) <= vec3<f32>(4194304.0));
+}
+
 fn cell_bucket(cell: vec3<i32>, bucket_count: u32) -> u32 {
     let bits = bitcast<vec3<u32>>(cell);
     return ((bits.x * 92837111u) ^ (bits.y * 689287499u) ^ (bits.z * 283923481u)) % bucket_count;
@@ -43,7 +49,9 @@ const MAX_REQUIRED: u32 = 1u;
 const OVERFLOW_ROWS: u32 = 2u;
 const INVALID_PARTICLES: u32 = 3u;
 const INVALID_CORRECTIONS: u32 = 4u;
-@group(0) @binding(8) var<storage, read_write> stats: array<atomic<u32>, 5>;
+const HASH_BUILDS: u32 = 5u;
+const WIDE_REUSES: u32 = 6u;
+@group(0) @binding(8) var<storage, read_write> stats: array<atomic<u32>, 7>;
 
 // Cumulative telemetry must not wrap back to zero if readback is delayed.
 fn bump_stat(index: u32) {

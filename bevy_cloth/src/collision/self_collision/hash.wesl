@@ -1,6 +1,6 @@
 import super::super::super::solver::layout::Particle;
 import super::self_layout::{params, stats, bump_stat, SUBSTEPS, MAX_REQUIRED, OVERFLOW_ROWS,
-    INVALID_PARTICLES, finite3, cell_bucket, distance_ratio_squared};
+    INVALID_PARTICLES, HASH_BUILDS, valid_cell, cell_bucket, distance_ratio_squared};
 
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read_write> bucket_counts: array<atomic<u32>>;
@@ -12,13 +12,8 @@ import super::self_layout::{params, stats, bump_stat, SUBSTEPS, MAX_REQUIRED, OV
 @group(0) @binding(7) var<storage, read_write> candidates: array<u32>;
 // Only the VBD active-row pass binds this (the previous dispatch's output).
 @group(0) @binding(9) var<storage, read> wide_rows: array<u32>;
+@group(0) @binding(10) var<storage, read_write> build_positions: array<vec4<f32>>;
 const INCOMPLETE_ROW: u32 = 0xffffffffu;
-
-fn valid_cell(scaled: vec3<f32>) -> bool {
-    // Check before converting to i32. The bound and the 2*diameter cell width
-    // leave room for f32 rounding without missing pairs across cell boundaries.
-    return finite3(scaled) && all(abs(scaled) <= vec3<f32>(4194304.0));
-}
 
 @compute @workgroup_size(64)
 fn clear_hash(@builtin(global_invocation_id) invocation: vec3<u32>) {
@@ -26,7 +21,10 @@ fn clear_hash(@builtin(global_invocation_id) invocation: vec3<u32>) {
     if bucket >= params.bucket_count { return; }
     atomicStore(&bucket_counts[bucket], 0u);
     atomicStore(&bucket_cursors[bucket], 0u);
-    if bucket == 0u { bump_stat(SUBSTEPS); }
+    if bucket == 0u {
+        bump_stat(SUBSTEPS);
+        bump_stat(HASH_BUILDS);
+    }
 }
 
 @compute @workgroup_size(64)
@@ -132,7 +130,9 @@ fn find_wide_rows(@builtin(global_invocation_id) invocation: vec3<u32>) {
     let i = invocation.x;
     if i >= params.particle_count { return; }
     let required = search_row(i, params.search_radius);
-    candidates[i] = select(required, INCOMPLETE_ROW, required > params.capacity);
+    let complete = required <= params.capacity;
+    candidates[i] = select(INCOMPLETE_ROW, required, complete);
+    build_positions[i] = vec4<f32>(particles[i].position, select(0.0, 1.0, complete));
 }
 
 @compute @workgroup_size(64)

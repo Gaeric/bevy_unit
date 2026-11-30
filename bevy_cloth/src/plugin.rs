@@ -60,6 +60,7 @@ impl Plugin for ClothPlugin {
         embedded_asset!(app, "collision/collider_refit.wesl");
         embedded_asset!(app, "collision/self_collision/self_layout.wesl");
         embedded_asset!(app, "collision/self_collision/hash.wesl");
+        embedded_asset!(app, "collision/self_collision/reuse.wesl");
         embedded_asset!(app, "collision/self_collision/scan.wesl");
         embedded_asset!(app, "collision/self_collision/contact.wesl");
 

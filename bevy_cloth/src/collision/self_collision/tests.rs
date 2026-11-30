@@ -206,6 +206,51 @@ fn vbd_wide_rows_reconstruct_legacy_counts_and_ids_before_gather() {
     }
 }
 
+// Model the GPU snapshot (xyz, complete). Failed checks rebuild the whole
+// hash, not just the failing row: even a moving pin can enter another row.
+fn reusable(points: &[Point], built: &[(Vec3, bool)], diameter: f32) -> bool {
+    built.len() == points.len() && (1e-30..=1e30).contains(&diameter)
+        && points.iter().zip(built).all(|(p, &(position, complete))| {
+            complete && cell(p.current, diameter).is_some()
+                && ratio_squared(p.current - position, diameter) < 1.0 / 256.0
+        })
+}
+
+#[test]
+fn reuse_requires_complete_build_and_bounds_drift_from_build_including_pins() {
+    let mut points = [point(0.0, 0.0, 0.0), point(1.03125, 2.0, 1.0)];
+    assert!(!reusable(&points, &[(Vec3::ZERO, false); 2], 1.0)); // cold GPU buffer
+    let (wide, complete) = hash_with_radius(&points, 1.0, 1.25, 2, 1);
+    let built: Vec<_> = points.iter().zip(complete).map(|(p, ok)| (p.current, ok)).collect();
+    assert_eq!(wide.rows[1], [0]); // exactly full but complete
+    assert!(brute_force(&points, 1.0, 1).rows[1].is_empty());
+    points[0].current.x = 0.046875;
+    assert!(reusable(&points, &built, 1.0));
+    assert_eq!(brute_force(&points, 1.0, 1).rows[1], [0]); // must filter again
+    points[0].current.x = 0.0625; // tiny last step, at the limit from build
+    assert!(!reusable(&points, &built, 1.0));
+}
+
+#[test]
+fn wide_overflow_and_invalid_particles_prevent_reuse_until_a_clean_build() {
+    let mut points = [point(0.0, 0.0, 1.0), point(1.125, 2.0, 1.0), point(-0.9, 4.0, 1.0)];
+    let snapshot = |points: &[Point]| {
+        let (_, complete) = hash_with_radius(points, 1.0, 1.25, 3, 1);
+        points.iter().zip(complete).map(|(p, ok)| (p.current, ok)).collect::<Vec<_>>()
+    };
+    assert!(!reusable(&points, &snapshot(&points), 1.0)); // only the wide row overflowed
+    points[0].current.x = 8_388_608.0; // last valid cell
+    let built = snapshot(&points);
+    assert!(reusable(&points, &built, 1.0));
+    for invalid in [8_388_609.0, f32::NAN, f32::INFINITY] {
+        points[0].current.x = invalid;
+        assert!(!reusable(&points, &built, 1.0));
+        let invalid_build = snapshot(&points);
+        points[0].current.x = 8_388_608.0;
+        assert!(!reusable(&points, &invalid_build, 1.0));
+    }
+}
+
 #[test]
 fn folded_layers_make_contacts_but_raw_rest_splits_do_not() {
     let points = [
