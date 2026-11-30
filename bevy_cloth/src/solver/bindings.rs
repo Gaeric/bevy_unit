@@ -75,6 +75,7 @@ impl ContactBindGroupLayout {
                         storage_buffer_read_only_sized(false, NonZeroU64::new(4)),
                         uniform_buffer_sized(false, NonZeroU64::new(64)),
                         storage_buffer_read_only_sized(false, NonZeroU64::new(16)),
+                        uniform_buffer_sized(false, NonZeroU64::new(4)),
                     ),
                 ),
             ),
@@ -121,6 +122,7 @@ impl ContactBindGroupLayout {
                 collider.triangle_refs.as_entire_binding(),
                 collider.motion.delta_per_tick.as_entire_binding(),
                 local_positions.as_entire_binding(),
+                collider.source_key.as_entire_binding(),
             )),
         )
     }

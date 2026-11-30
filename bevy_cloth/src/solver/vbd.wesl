@@ -1,6 +1,6 @@
 import super::layout::{Particle, StepParams, ConstraintRangeParams};
 import super::vbd_energy::{VbdBlock, IDENTITY_3, outer_self, evaluate_vbd_membrane, evaluate_vbd_hinge};
-import super::super::collision::bvh_query::{closest_hit, finite_scalar, QUERY_OK, INVALID_TRIANGLE};
+import super::super::collision::bvh_query::{closest_hit_with_hint, finite_scalar, QUERY_OK, INVALID_TRIANGLE};
 
 struct Membrane {
     particles: vec3<u32>,
@@ -51,12 +51,25 @@ struct NormalContact {
     allow_static_friction: u32, // occupies the former tail padding
 };
 
-@group(0) @binding(12) var<storage, read_write> contacts: array<NormalContact>;
+struct Winner {
+    source_key: u32, // zero means no winner
+    triangle: u32,
+};
+
+struct ContactRecord {
+    candidate: NormalContact,
+    winner: Winner,
+    previous: Winner,
+};
+
+@group(0) @binding(12) var<storage, read_write> contacts: array<ContactRecord>;
+@group(1) @binding(6) var<uniform> source_key: u32;
 
 @compute @workgroup_size(64)
 fn reset_vbd_contacts(@builtin(global_invocation_id) invocation: vec3<u32>) {
     if invocation.x < step.particle_count {
-        var empty: NormalContact;
+        var empty: ContactRecord;
+        empty.previous = contacts[invocation.x].winner;
         contacts[invocation.x] = empty;
     }
 }
@@ -76,13 +89,15 @@ fn gather_normal_contact(vertex: u32, allow_static_friction: u32) {
         return;
     }
     let position = particles[vertex].position;
-    let hit = closest_hit(position);
+    let previous = contacts[vertex].previous;
+    let hint = select(INVALID_TRIANGLE, previous.triangle, previous.source_key == source_key);
+    let hit = closest_hit_with_hint(position, hint);
     if hit.status != QUERY_OK || hit.triangle_id == INVALID_TRIANGLE
         || all(hit.normal.xyz == vec3<f32>(0.0))
     {
         return;
     }
-    let old = contacts[vertex];
+    let old = contacts[vertex].candidate;
     if any(old.normal != vec3<f32>(0.0)) && old.point_and_distance_squared.w <= hit.point.w {
         return;
     }
@@ -98,7 +113,8 @@ fn gather_normal_contact(vertex: u32, allow_static_friction: u32) {
             normal = -normal;
         }
     }
-    contacts[vertex] = NormalContact(hit.point, normal, allow_static_friction);
+    contacts[vertex].candidate = NormalContact(hit.point, normal, allow_static_friction);
+    contacts[vertex].winner = Winner(source_key, hit.triangle_id);
 }
 
 @compute @workgroup_size(64)
@@ -247,7 +263,7 @@ fn solve_vbd_color(@builtin(global_invocation_id) invocation: vec3<u32>) {
     }
 
     if material.contact_stiffness > 0.0 {
-        let contact = contacts[vertex];
+        let contact = contacts[vertex].candidate;
         let normal = contact.normal;
         let gap = dot(particle.position - contact.point_and_distance_squared.xyz, normal);
         let compression = step.collision_margin - gap;

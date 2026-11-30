@@ -26,7 +26,7 @@ use bevy::{
 use bevy_cloth::{
     Cloth, ClothDynamicAttachments, ClothExternalFriction, ClothPlugin, ClothSelfCollision,
     ClothSolver, ClothStepSettings, ClothUniformMass, ClothVbdContact, ClothVbdMaterial,
-    DynamicAttachment, FixedAttachment, VbdStaticCollider,
+    CollisionGroup, DynamicAttachment, FixedAttachment, VbdStaticCollider,
 };
 use std::{
     thread,
@@ -172,6 +172,22 @@ fn main() {
     );
     let plane = world.resource_mut::<Assets<Mesh>>().add(plane);
     world.spawn((Mesh3d(plane), VbdStaticCollider));
+
+    // Same collider, two facing triangles. Tick 1 starts near x=0 and ends
+    // near x=1. The cached x=0 triangle must not win the second query.
+    let walls = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![
+            [0.0, -2.0, -2.0], [0.0, 3.0, -2.0], [0.0, -2.0, 3.0],
+            [1.0, -2.0, -2.0], [1.0, -2.0, 3.0], [1.0, 3.0, -2.0],
+        ]);
+    let walls = world.resource_mut::<Assets<Mesh>>().add(walls);
+    world.spawn((Mesh3d(walls), VbdStaticCollider, CollisionGroup(1)));
+    let (moving_entity, moving_vertex) = spawn_case(
+        world, &[Vec3::ZERO, 0.25 * Vec3::X, Vec3::Y], &[0, 1, 2],
+        &[(0, Vec3::ZERO), (2, Vec3::Y)], 128.0 * Vec3::X, ClothVbdMaterial::default(), 1,
+    );
+    world.entity_mut(moving_entity).insert((CollisionGroup(1), ClothVbdContact { stiffness: 256.0 }));
+
     let (contact_entity, contact) = spawn_case(
         world,
         &[Vec3::ZERO, 0.75 * Vec3::X, Vec3::Y],
@@ -467,6 +483,10 @@ fn main() {
         &[-Vec3::X, 1.75 * Vec3::X, Vec3::Y + 0.75 * Vec3::X],
     );
     check(&app, "cached slack pair now active", &slack, &[slack_pin, slack_pin + 0.5 * Vec3::X, Vec3::Y]);
+    // Predictor x=1.75. The x=1 wall contributes k=m/h², leaving x=1.375;
+    // using the obsolete x=0 plane as the final answer would give x=1.75.
+    check(&app, "nearer face replaces the BVH hint", &moving_vertex,
+          &[Vec3::ZERO, 1.375 * Vec3::X, Vec3::Y]);
     for _ in 0..3 {
         app.update();
     }
