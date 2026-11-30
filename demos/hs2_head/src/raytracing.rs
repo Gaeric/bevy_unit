@@ -84,12 +84,28 @@ fn added_camera_rt_params(camera: On<Add<Camera3d>>, mut commands: Commands) {
     ));
 }
 
+fn toggle_shadow_terminator_fix(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut lighting: Single<&mut SolariLighting>,
+) {
+    if keys.just_pressed(KeyCode::Space) {
+        lighting.shadow_terminator_fix = !lighting.shadow_terminator_fix;
+        let state = if lighting.shadow_terminator_fix {
+            "ON"
+        } else {
+            "OFF"
+        };
+        info!("Solari shadow_terminator_fix: {state}");
+    }
+}
+
 pub struct DemoRTPlugin;
 
 impl Plugin for DemoRTPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(SolariPlugins);
         app.add_observer(add_raytracing_meshes_on_scene_load)
-            .add_observer(added_camera_rt_params);
+            .add_observer(added_camera_rt_params)
+            .add_systems(Update, toggle_shadow_terminator_fix);
     }
 }
