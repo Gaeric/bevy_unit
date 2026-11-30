@@ -700,7 +700,8 @@ impl RecordTick<'_> {
             if self.stabilize.is_some()
                 && let Some(contact) = self.self_contact
             {
-                contact.record(&mut pass);
+                contact.rebuild_neighbors(&mut pass);
+                contact.project_contacts(&mut pass);
             }
             trace.constraint_positions(&mut pass, substep, false);
             for _ in 0..self.iterations {
@@ -716,7 +717,10 @@ impl RecordTick<'_> {
                     timing.as_deref_mut(),
                     &mut pass,
                     TimingStage::ParticleSelfContact,
-                    |pass| contact.record(pass),
+                    |pass| {
+                        contact.rebuild_neighbors(pass);
+                        contact.project_contacts(pass);
+                    },
                 );
             }
             pass.set_pipeline(self.velocity.0);

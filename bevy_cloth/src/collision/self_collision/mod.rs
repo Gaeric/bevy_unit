@@ -254,8 +254,7 @@ pub(crate) struct SelfCollisionStep<'a> {
 }
 
 impl SelfCollisionStep<'_> {
-    /// Record one discrete self-contact projection from the current particle positions.
-    pub fn record(&self, pass: &mut ComputePass<'_>) {
+    pub fn rebuild_neighbors(&self, pass: &mut ComputePass<'_>) {
         let cloth = self.cloth;
         let groups = cloth.particle_workgroups;
         dispatch(pass, self.clear, &cloth.clear, cloth.bucket_workgroups);
@@ -270,7 +269,11 @@ impl SelfCollisionStep<'_> {
         }
         dispatch(pass, self.scatter, &cloth.scatter, groups);
         dispatch(pass, self.candidates, &cloth.candidates, groups);
-        // Candidate search and gather see the same positions. Only apply writes them.
+    }
+
+    pub fn project_contacts(&self, pass: &mut ComputePass<'_>) {
+        let cloth = self.cloth;
+        let groups = cloth.particle_workgroups;
         dispatch(pass, self.gather, &cloth.gather, groups);
         dispatch(pass, self.apply, &cloth.apply, groups);
         cloth.telemetry.dirty.store(true, Ordering::Relaxed);
