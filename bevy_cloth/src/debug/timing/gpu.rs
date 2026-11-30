@@ -84,11 +84,10 @@ impl Capabilities {
         if !self.detail || !vbd {
             return BOUNDARY_QUERIES;
         }
-        // VBD can bracket two sections per sweep and self-contact once per substep.
-        // Saturation makes oversized settings totals-only.
-        let queries_per_substep = iterations.saturating_mul(4);
-        let queries = BOUNDARY_QUERIES
-            .saturating_add(substeps.saturating_mul(queries_per_substep.saturating_add(2)));
+        // Two timestamps per stage: one solve per sweep, plus one external
+        // contact refresh and one self-contact projection per substep at most.
+        let queries_per_substep = iterations.saturating_add(2).saturating_mul(2);
+        let queries = BOUNDARY_QUERIES.saturating_add(substeps.saturating_mul(queries_per_substep));
         if queries > self.capacity {
             BOUNDARY_QUERIES
         } else {

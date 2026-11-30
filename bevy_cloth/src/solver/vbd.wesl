@@ -88,7 +88,7 @@ fn gather_normal_contact(vertex: u32, allow_static_friction: u32) {
     }
 
     // Use the distance direction at an edge or corner, signed by winding for
-    // solid shells. For two-sided surfaces choose the side at sweep start.
+    // solid shells. For two-sided surfaces choose the side at substep start.
     var normal = hit.normal.xyz;
     let separation = position - hit.point.xyz;
     let distance_squared = dot(separation, separation);
