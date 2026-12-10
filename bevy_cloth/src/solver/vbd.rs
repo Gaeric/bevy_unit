@@ -1,4 +1,4 @@
-//! GPU prediction, static normal candidates and colored vertex-block sweeps.
+//! GPU prediction, normal contact candidates and colored vertex-block sweeps.
 
 use bevy::{
     asset::load_embedded_asset,
@@ -60,8 +60,20 @@ struct Incident {
     corner: u32,
 }
 
-// WGSL NormalContact: vec4 point/distance, vec3 normal, 4 bytes of tail padding.
+// WGSL NormalContact: vec4 point/distance, vec3 normal, u32 friction flag.
 const CONTACT_STRIDE: u64 = 32;
+
+pub(crate) enum VbdCollider<'a> {
+    Static(&'a BindGroup),
+    Skinned(&'a BindGroup),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct VbdContactPipelines<'a> {
+    pub reset: &'a ComputePipeline,
+    pub gather_static: &'a ComputePipeline,
+    pub gather_skinned: &'a ComputePipeline,
+}
 
 #[derive(Resource)]
 pub(crate) struct VbdPipelines {
@@ -72,6 +84,7 @@ pub(crate) struct VbdPipelines {
     pub solve_color: CachedComputePipelineId,
     pub reset_contacts: CachedComputePipelineId,
     pub gather_contacts: CachedComputePipelineId,
+    pub gather_skinned_contacts: CachedComputePipelineId,
     _energy_shader: Handle<Shader>,
 }
 
@@ -154,6 +167,10 @@ pub(crate) fn init_vbd_pipelines(
         reset_contacts: queue("reset_vbd_contacts", vec![contact_layout.clone()]),
         gather_contacts: queue(
             "gather_vbd_contacts",
+            vec![contact_layout.clone(), collider_layout.collider.clone()],
+        ),
+        gather_skinned_contacts: queue(
+            "gather_vbd_skinned_contacts",
             vec![contact_layout.clone(), collider_layout.collider.clone()],
         ),
         predict_layout,
@@ -355,28 +372,29 @@ impl VbdBindings {
         }
     }
 
-    /// Refresh one nearest record per vertex across all matching static meshes.
+    /// Refresh one nearest record per vertex across all eligible meshes.
     pub fn record_contacts(
         &self,
         pass: &mut ComputePass<'_>,
-        reset: &ComputePipeline,
-        gather: &ComputePipeline,
-        colliders: &[&BindGroup],
+        pipelines: VbdContactPipelines<'_>,
+        colliders: &[VbdCollider<'_>],
         workgroups: u32,
     ) {
         let Some(binding) = &self.contacts else {
             return;
         };
         // Always invalidate old records, even when the last collider disappeared.
-        pass.set_pipeline(reset);
+        pass.set_pipeline(pipelines.reset);
         pass.set_bind_group(0, binding, &[]);
         pass.dispatch_workgroups(workgroups, 1, 1);
-        if !colliders.is_empty() {
-            pass.set_pipeline(gather);
-            for &collider in colliders {
-                pass.set_bind_group(1, collider, &[]);
-                pass.dispatch_workgroups(workgroups, 1, 1);
-            }
+        for collider in colliders {
+            let (pipeline, binding) = match collider {
+                VbdCollider::Static(binding) => (pipelines.gather_static, *binding),
+                VbdCollider::Skinned(binding) => (pipelines.gather_skinned, *binding),
+            };
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(1, binding, &[]);
+            pass.dispatch_workgroups(workgroups, 1, 1);
         }
     }
 

@@ -39,7 +39,7 @@ use super::{
         ClothContactPipeline, ClothIntegrationPipelines, ColoredGsPipelines, WORKGROUP_SIZE,
     },
     upload::ConstraintBindGroups,
-    vbd::{VbdBindings, VbdPipelines},
+    vbd::{VbdBindings, VbdCollider, VbdContactPipelines, VbdPipelines},
 };
 
 /// Total number of simulation ticks requested by Main World.
@@ -168,8 +168,8 @@ enum ConstraintSweep<'a> {
         pipeline: &'a ComputePipeline,
         bindings: &'a VbdBindings,
         colors: &'a [ConstraintColorRange],
-        contact_pipelines: Option<(&'a ComputePipeline, &'a ComputePipeline)>,
-        colliders: Vec<&'a BindGroup>,
+        contact_pipelines: Option<VbdContactPipelines<'a>>,
+        colliders: Vec<VbdCollider<'a>>,
         workgroups: u32,
     },
     Empty,
@@ -215,14 +215,12 @@ impl ConstraintSweep<'_> {
                 colliders,
                 workgroups,
             } => {
-                if let Some((reset, gather)) = contact_pipelines {
+                if let Some(pipelines) = contact_pipelines {
                     record_timed(
                         timing.as_deref_mut(),
                         pass,
                         TimingStage::VbdContactRefresh,
-                        |pass| {
-                            bindings.record_contacts(pass, reset, gather, colliders, *workgroups)
-                        },
+                        |pass| bindings.record_contacts(pass, *pipelines, colliders, *workgroups),
                     );
                 }
                 record_timed(timing, pass, TimingStage::VbdVertexSolve, |pass| {
@@ -301,10 +299,14 @@ pub(crate) fn simulate_cloths(
         .and_then(|pipelines| cache.get_compute_pipeline(pipelines.solve_color));
 
     let vbd_contact = vbd_pipelines.as_ref().and_then(|pipelines| {
-        cache
-            .get_compute_pipeline(pipelines.reset_contacts)
-            .zip(cache.get_compute_pipeline(pipelines.gather_contacts))
-            .filter(|_| collider_geometry_ready)
+        if !collider_geometry_ready {
+            return None;
+        }
+        Some(VbdContactPipelines {
+            reset: cache.get_compute_pipeline(pipelines.reset_contacts)?,
+            gather_static: cache.get_compute_pipeline(pipelines.gather_contacts)?,
+            gather_skinned: cache.get_compute_pipeline(pipelines.gather_skinned_contacts)?,
+        })
     });
 
     let range_param_stride = constraint_range_param_stride(context.render_device());
@@ -400,21 +402,26 @@ pub(crate) fn simulate_cloths(
                 let Some(pipeline) = vbd_solve else {
                     continue;
                 };
-                let (contact_pipelines, static_colliders) = if bindings.contacts.is_some() {
+                let (contact_pipelines, vbd_colliders) = if bindings.contacts.is_some() {
                     let Some(contact_pipelines) = vbd_contact else {
                         continue;
                     };
-                    let static_colliders = colliders
+                    let vbd_colliders = colliders
                         .iter()
-                        .filter(|(_, _, group, is_static)| {
-                            *is_static && group.copied().unwrap_or_default() == cloth_group
+                        .filter(|(_, _, group, _)| {
+                            group.copied().unwrap_or_default() == cloth_group
                         })
-                        .filter_map(|(_, refit, _, _)| match refit.ready()? {
-                            (binding, ColliderPose::Rigid(_)) => Some(binding),
-                            (_, ColliderPose::Skinned(_)) => None,
+                        .filter_map(|(_, refit, _, is_static)| match refit.ready()? {
+                            (binding, ColliderPose::Skinned(_)) => {
+                                Some(VbdCollider::Skinned(binding))
+                            }
+                            (binding, ColliderPose::Rigid(_)) if is_static => {
+                                Some(VbdCollider::Static(binding))
+                            }
+                            (_, ColliderPose::Rigid(_)) => None,
                         })
                         .collect();
-                    (Some(contact_pipelines), static_colliders)
+                    (Some(contact_pipelines), vbd_colliders)
                 } else {
                     (None, Vec::new())
                 };
@@ -423,7 +430,7 @@ pub(crate) fn simulate_cloths(
                     bindings,
                     colors: &rest.colors,
                     contact_pipelines,
-                    colliders: static_colliders,
+                    colliders: vbd_colliders,
                     workgroups: particle_workgroups,
                 }
             }

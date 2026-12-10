@@ -13,7 +13,9 @@ use bevy::{
 #[derive(Component, Debug)]
 #[require(ClothStepSettings, ClothSolver)]
 pub struct Cloth {
-    /// Mass of each free particle
+    /// Mean free-particle mass in kg. By default, free particles share the
+    /// total mass in proportion to their world-space rest area. With
+    /// [`ClothUniformMass`], each free particle has this mass.
     pub particle_mass: f32,
     /// XPBD distance-constraint compliance, in m/N; zero means inextensible.
     pub stretch_compliance: f32,
@@ -33,7 +35,7 @@ pub enum ClothSolver {
     #[default]
     ColoredGs,
     Jacobi,
-    /// Vertex block descent with elastic energies and optional static normal contact.
+    /// Vertex block descent with elastic energies and optional mesh contact.
     /// Requires `ClothVbdMaterial`.
     Vbd,
 }
@@ -78,7 +80,12 @@ impl ClothVbdMaterial {
     }
 }
 
-/// Opt-in static normal contact for VBD. Read when adding `Cloth`.
+/// Assign the same [`Cloth::particle_mass`] to each free particle instead of
+/// distributing mass by rest area. Add alongside `Cloth`; hard pins are unaffected.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct ClothUniformMass;
+
+/// Opt-in VBD contact with static and compute-skinned meshes. Read when adding `Cloth`.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct ClothVbdContact {
     /// Normal penalty stiffness in N/m. Must be finite and nonnegative; zero disables contact.
@@ -95,7 +102,7 @@ pub struct ClothLongRangeAttachments {
 }
 
 /// Opt-in friction against external mesh colliders. Add alongside `Cloth`.
-/// VBD requires enabled `ClothVbdContact` and only uses static colliders.
+/// VBD requires enabled `ClothVbdContact` and applies friction only to static surfaces.
 /// Without this component, external contact only responds in the normal direction.
 /// Read when adding `Cloth`; later edits do not change the simulation.
 #[derive(Component, Clone, Copy, Debug)]
@@ -175,14 +182,15 @@ impl Default for ClothStepSettings {
 /// new source geometry. In-place Mesh edits are tracked only with
 /// [`ComputeSkinning`](crate::compute_skinning::ComputeSkinning).
 /// With that marker, contact uses the skinning plugin's world-space output and
-/// is normal-only. Without a current output this collider is skipped.
+/// is normal-only. Without a current output this collider is skipped. For VBD,
+/// add [`ClothVbdContact`] to the cloth; no [`VbdStaticCollider`] is needed here.
 /// Failed preparation is not retried; fix the input and re-add this marker or
 /// replace the Mesh handle to prepare again.
 #[derive(Component, Debug)]
 pub struct MeshCollider;
 
 /// Opt this mesh into VBD's static normal contact. Its world pose and geometry
-/// must stay fixed during simulation. Skinned meshes are ignored by VBD.
+/// must stay fixed during simulation. Compute-skinned meshes do not need this marker.
 #[derive(Component, Clone, Copy, Debug, Default, ExtractComponent)]
 #[require(MeshCollider = MeshCollider)]
 #[extract_app(RenderApp)]

@@ -48,6 +48,7 @@ struct Material {
 struct NormalContact {
     point_and_distance_squared: vec4<f32>,
     normal: vec3<f32>, // zero when no candidate was found
+    allow_static_friction: u32, // occupies the former tail padding
 };
 
 @group(0) @binding(12) var<storage, read_write> contacts: array<NormalContact>;
@@ -62,7 +63,15 @@ fn reset_vbd_contacts(@builtin(global_invocation_id) invocation: vec3<u32>) {
 
 @compute @workgroup_size(64)
 fn gather_vbd_contacts(@builtin(global_invocation_id) invocation: vec3<u32>) {
-    let vertex = invocation.x;
+    gather_normal_contact(invocation.x, 1u);
+}
+
+@compute @workgroup_size(64)
+fn gather_vbd_skinned_contacts(@builtin(global_invocation_id) invocation: vec3<u32>) {
+    gather_normal_contact(invocation.x, 0u);
+}
+
+fn gather_normal_contact(vertex: u32, allow_static_friction: u32) {
     if vertex >= step.particle_count || particles[vertex].inv_mass == 0.0 {
         return;
     }
@@ -89,7 +98,7 @@ fn gather_vbd_contacts(@builtin(global_invocation_id) invocation: vec3<u32>) {
             normal = -normal;
         }
     }
-    contacts[vertex] = NormalContact(hit.point, normal);
+    contacts[vertex] = NormalContact(hit.point, normal, allow_static_friction);
 }
 
 @compute @workgroup_size(64)
@@ -246,7 +255,7 @@ fn solve_vbd_color(@builtin(global_invocation_id) invocation: vec3<u32>) {
             let normal_load = material.contact_stiffness * compression;
             force += normal_load * normal;
             hessian += material.contact_stiffness * outer_self(normal);
-            if step.external_friction > 0.0 {
+            if contact.allow_static_friction != 0u && step.external_friction > 0.0 {
                 let displacement = particle.position - substep_positions[vertex].xyz;
                 let friction = static_friction_block(
                     displacement, normal, step.external_friction * normal_load, dt,
