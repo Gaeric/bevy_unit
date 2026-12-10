@@ -166,6 +166,21 @@ fn main() {
         ClothVbdMaterial::default(),
         2,
     );
+    // Prediction crosses the two-sided plane. Both sweeps must keep the side
+    // selected at substep entry, even though the first correction ends past it.
+    let (crossing_entity, crossing) = spawn_case(
+        world,
+        &[Vec3::ZERO, 0.75 * Vec3::X, Vec3::Y],
+        &[0, 1, 2],
+        &[(0, Vec3::ZERO), (2, Vec3::Y)],
+        64.0 * Vec3::X,
+        ClothVbdMaterial::default(),
+        2,
+    );
+    world
+        .get_mut::<Cloth>(crossing_entity)
+        .unwrap()
+        .double_sided = true;
     let (coupled_entity, coupled) = spawn_case(
         world,
         &triangle,
@@ -179,7 +194,7 @@ fn main() {
         },
         2,
     );
-    for entity in [contact_entity, coupled_entity] {
+    for entity in [contact_entity, crossing_entity, coupled_entity] {
         let mut entity = world.entity_mut(entity);
         entity.get_mut::<Cloth>().unwrap().collision_margin = 0.0625;
         entity.insert(ClothVbdContact { stiffness: 256.0 });
@@ -364,6 +379,12 @@ fn main() {
         &app,
         "contact",
         &contact,
+        &[Vec3::ZERO, 0.90625 * Vec3::X, Vec3::Y],
+    );
+    check(
+        &app,
+        "two-sided contact keeps the substep input side across sweeps",
+        &crossing,
         &[Vec3::ZERO, 0.90625 * Vec3::X, Vec3::Y],
     );
     // Predicted x = 0.75 is outside the thickness. The first membrane block

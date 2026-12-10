@@ -19,8 +19,8 @@ fn detailed_queries_use_conservative_bound_and_fall_back_to_totals() {
     let features = Features::TIMESTAMP_QUERY
         | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
         | Features::TIMESTAMP_QUERY_INSIDE_PASSES;
-    let limited = Capabilities::new(features, 30 * u64::from(QUERY_SIZE), 1.0);
-    assert_eq!(limited.tick_queries(2, 3, true), 30);
+    let limited = Capabilities::new(features, 22 * u64::from(QUERY_SIZE), 1.0);
+    assert_eq!(limited.tick_queries(2, 3, true), 22);
     assert_eq!(limited.tick_queries(2, 3, false), 2);
     assert_eq!(limited.tick_queries(2, 4, true), 2);
     assert_eq!(limited.tick_queries(u32::MAX, u32::MAX, true), 2);

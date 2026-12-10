@@ -168,11 +168,14 @@ enum ConstraintSweep<'a> {
         pipeline: &'a ComputePipeline,
         bindings: &'a VbdBindings,
         colors: &'a [ConstraintColorRange],
-        contact_pipelines: Option<VbdContactPipelines<'a>>,
-        colliders: Vec<VbdCollider<'a>>,
-        workgroups: u32,
     },
     Empty,
+}
+
+struct VbdContactRefresh<'a> {
+    bindings: &'a VbdBindings,
+    pipelines: VbdContactPipelines<'a>,
+    colliders: Vec<VbdCollider<'a>>,
 }
 
 // Keep the dispatch sequence the same with or without instrumentation.
@@ -190,7 +193,7 @@ fn record_timed<'pass>(
 }
 
 impl ConstraintSweep<'_> {
-    fn record(&self, pass: &mut ComputePass<'_>, mut timing: Option<&mut TickTiming>) {
+    fn record(&self, pass: &mut ComputePass<'_>, timing: Option<&mut TickTiming>) {
         match self {
             Self::ColoredGs {
                 schedule,
@@ -211,18 +214,7 @@ impl ConstraintSweep<'_> {
                 pipeline,
                 bindings,
                 colors,
-                contact_pipelines,
-                colliders,
-                workgroups,
             } => {
-                if let Some(pipelines) = contact_pipelines {
-                    record_timed(
-                        timing.as_deref_mut(),
-                        pass,
-                        TimingStage::VbdContactRefresh,
-                        |pass| bindings.record_contacts(pass, *pipelines, colliders, *workgroups),
-                    );
-                }
                 record_timed(timing, pass, TimingStage::VbdVertexSolve, |pass| {
                     pass.set_pipeline(pipeline);
                     bindings.record_colors(pass, colors);
@@ -346,6 +338,7 @@ pub(crate) fn simulate_cloths(
         let tether_count = prepared.tethers.len() as u32;
         let cloth_group = collision_group.copied().unwrap_or_default();
         let particle_workgroups = step_params.particle_count.div_ceil(WORKGROUP_SIZE);
+        let mut vbd_contact_refresh = None;
         let sweep = match (&prepared.schedule, constraint_bindings) {
             (
                 ConstraintSchedule::ColoredGs(schedule),
@@ -402,7 +395,7 @@ pub(crate) fn simulate_cloths(
                 let Some(pipeline) = vbd_solve else {
                     continue;
                 };
-                let (contact_pipelines, vbd_colliders) = if bindings.contacts.is_some() {
+                if bindings.contacts.is_some() {
                     let Some(contact_pipelines) = vbd_contact else {
                         continue;
                     };
@@ -421,17 +414,16 @@ pub(crate) fn simulate_cloths(
                             (_, ColliderPose::Rigid(_)) => None,
                         })
                         .collect();
-                    (Some(contact_pipelines), vbd_colliders)
-                } else {
-                    (None, Vec::new())
-                };
+                    vbd_contact_refresh = Some(VbdContactRefresh {
+                        bindings,
+                        pipelines: contact_pipelines,
+                        colliders: vbd_colliders,
+                    });
+                }
                 ConstraintSweep::Vbd {
                     pipeline,
                     bindings,
                     colors: &rest.colors,
-                    contact_pipelines,
-                    colliders: vbd_colliders,
-                    workgroups: particle_workgroups,
                 }
             }
             _ => unreachable!("constraint bindings are built from the prepared schedule"),
@@ -496,6 +488,7 @@ pub(crate) fn simulate_cloths(
             contact_binding: &contact_bind_group.0,
             collider_bindings: &collider_bindings,
             self_contact: self_contact.as_ref(),
+            vbd_contact_refresh,
             sweep: &sweep,
         };
         if tick_cursor < ticks.requested
@@ -610,6 +603,7 @@ struct RecordTick<'a> {
     contact_binding: &'a BindGroup,
     collider_bindings: &'a [XpbdCollider<'a>],
     self_contact: Option<&'a SelfCollisionStep<'a>>,
+    vbd_contact_refresh: Option<VbdContactRefresh<'a>>,
     sweep: &'a ConstraintSweep<'a>,
 }
 
@@ -663,6 +657,22 @@ impl RecordTick<'_> {
                 label: Some("cloth substep"),
                 timestamp_writes: None,
             });
+            // Detect from substep input positions. All sweeps reuse these contact planes.
+            if let Some(refresh) = &self.vbd_contact_refresh {
+                record_timed(
+                    timing.as_deref_mut(),
+                    &mut pass,
+                    TimingStage::VbdContactRefresh,
+                    |pass| {
+                        refresh.bindings.record_contacts(
+                            pass,
+                            refresh.pipelines,
+                            &refresh.colliders,
+                            self.particle_workgroups,
+                        );
+                    },
+                );
+            }
             pass.set_pipeline(self.predict.0);
             pass.set_bind_group(0, self.predict.1, &[]);
             pass.dispatch_workgroups(self.particle_workgroups, 1, 1);

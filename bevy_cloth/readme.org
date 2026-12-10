@@ -158,8 +158,8 @@
   外部法向接触：在布料上加 =ClothVbdContact { stiffness }=（N/m）。碰撞网格须与布料同组：
   静态网格加 =VbdStaticCollider=（自动补上 =MeshCollider=），且网格及世界变换须保持不变；
   蒙皮网格按下文添加 =MeshCollider + ComputeSkinning=，不需要 =VbdStaticCollider=。
-  每轮 sweep 开始时用 BVH 为每个自由顶点选一个最近候选，不按预测穿透筛选；本轮固定候选点和单位法向，
-  顶点求解时用当前位置计算有符号间隙，与 =Cloth::collision_margin= 比较。单侧用面绕序判定外侧，
+  对齐 Newton Franka 布料示例的外部接触时序：每个子步在预测前用 BVH 为每个自由顶点选一次最近候选，不按穿透筛选。
+  本子步的所有 sweep 复用候选点和单位法向；每轮仍用当前顶点位置计算有符号间隙，与 =Cloth::collision_margin= 比较。单侧用面绕序判定外侧，
   双侧选查询时所在的一侧；边角沿最近距离方向，距离为零时用面法向。
   法向惩罚与惯性、弹性同块求解。有限刚度允许残余压缩；不做 CCD、法向接触阻尼或多面同时接触。
 
