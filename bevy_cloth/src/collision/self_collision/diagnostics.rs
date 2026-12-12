@@ -23,6 +23,8 @@ struct Stats {
     overflow_rows: u32,
     invalid_particles: u32,
     invalid_corrections: u32,
+    hash_builds: u32,
+    wide_reuses: u32,
 }
 
 pub(super) const STATS_BYTES: u64 = size_of::<Stats>() as u64;
@@ -97,6 +99,8 @@ impl Telemetry {
                 ?cloth,
                 capacity = self.capacity,
                 substeps = stats.substeps,
+                hash_builds = stats.hash_builds,
+                wide_reuses = stats.wide_reuses,
                 max_required = stats.max_required,
                 overflow_rows = stats.overflow_rows,
                 invalid_particles = stats.invalid_particles,
@@ -105,6 +109,7 @@ impl Telemetry {
             );
         } else {
             debug!(?cloth, capacity = self.capacity, substeps = stats.substeps,
+                hash_builds = stats.hash_builds, wide_reuses = stats.wide_reuses,
                 max_required = stats.max_required, "GPU cloth self-contact telemetry");
         }
     }

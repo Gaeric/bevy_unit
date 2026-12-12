@@ -133,6 +133,21 @@ fn main() {
             friction: 0.0,
             neighbor_capacity: 8,
         });
+    // A complete slack row has no active contact on tick 1. On tick 2 the
+    // free vertex enters the diameter without crossing the cache's drift limit.
+    let slack_pin = Vec3::X * (63.0 / 128.0);
+    let (slack_entity, slack) = spawn_case(
+        world,
+        &triangle,
+        &[0, 1, 2],
+        &[(0, slack_pin), (2, Vec3::Y)],
+        -Vec3::X,
+        ClothVbdMaterial::default(),
+        1,
+    );
+    world.entity_mut(slack_entity).insert(ClothSelfCollision {
+        diameter: 0.5, friction: 0.0, neighbor_capacity: 2,
+    });
     let (_, hinge) = spawn_case(
         world,
         &[Vec3::ZERO, Vec3::X, Vec3::Y, -Vec3::Y],
@@ -336,6 +351,7 @@ fn main() {
         &inertia,
         &[-Vec3::X, 1.25 * Vec3::X, Vec3::Y + 0.25 * Vec3::X],
     );
+    check(&app, "wide but inactive", &slack, &[slack_pin, Vec3::X * (255.0 / 256.0), Vec3::Y]);
     // At the predictor x = 1.25 the force is -48 and Hxx = 256 + 192.
     // The second sweep stays at the minimizer only if y stays at 1.25.
     check(
@@ -450,6 +466,7 @@ fn main() {
         &inertia,
         &[-Vec3::X, 1.75 * Vec3::X, Vec3::Y + 0.75 * Vec3::X],
     );
+    check(&app, "cached slack pair now active", &slack, &[slack_pin, slack_pin + 0.5 * Vec3::X, Vec3::Y]);
     for _ in 0..3 {
         app.update();
     }
@@ -476,8 +493,23 @@ fn oscillation_energy(previous_x: f32, x: f32) -> f32 {
 }
 
 fn pipelines_ready(app: &App) -> bool {
-    let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
-    [
+    let world = app.sub_app(RenderApp).world();
+    let cache = world.resource::<PipelineCache>();
+    let available = |label: &str| {
+        cache.pipelines().any(|entry| {
+            let PipelineDescriptor::ComputePipelineDescriptor(descriptor) = &entry.descriptor else { return false };
+            descriptor.label.as_deref() == Some(label) && matches!(entry.state, CachedPipelineState::Ok(_))
+        })
+    };
+    let supports_wide_cache = world.resource::<RenderDevice>().limits().max_storage_buffers_per_shader_stage >= 8
+        && world.resource::<bevy::render::renderer::RenderAdapter>().get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
+    let wide_ready = !supports_wide_cache || [
+        "cloth self-contact check_wide_rows",
+        "cloth self-contact set_build_dispatches",
+        "cloth self-contact find_wide_rows",
+        "cloth self-contact build_active_rows",
+    ].into_iter().all(available);
+    wide_ready && [
         "predict_vbd",
         "solve_vbd_color",
         "reset_vbd_contacts",
@@ -496,18 +528,7 @@ fn pipelines_ready(app: &App) -> bool {
         "cloth self-contact find_candidates",
         "cloth self-contact gather_self_contact",
         "cloth self-contact apply_self_contact",
-    ]
-    .into_iter()
-    .all(|label| {
-        cache.pipelines().any(|entry| {
-            let PipelineDescriptor::ComputePipelineDescriptor(descriptor) = &entry.descriptor
-            else {
-                return false;
-            };
-            descriptor.label.as_deref() == Some(label)
-                && matches!(entry.state, CachedPipelineState::Ok(_))
-        })
-    })
+    ].into_iter().all(available)
 }
 
 fn spawn_case(

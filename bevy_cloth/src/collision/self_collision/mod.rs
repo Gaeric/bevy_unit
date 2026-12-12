@@ -145,6 +145,17 @@ fn create_scan_levels(
     (levels, outputs.swap_remove(0))
 }
 
+// One DispatchIndirectArgs (three u32s) per scan level. Level zero also drives
+// the particle and bucket passes: this hash has one bucket per particle.
+const DISPATCH_BYTES: u64 = 12;
+
+struct WideCache {
+    check: BindGroup,
+    decide: BindGroup,
+    args: Buffer,
+    filter: BindGroup,
+}
+
 /// Per-cloth GPU buffers are retained by the bind groups that use them.
 #[derive(Component)]
 pub(crate) struct SelfCollision {
@@ -152,7 +163,7 @@ pub(crate) struct SelfCollision {
     count: BindGroup,
     scatter: BindGroup,
     candidates: BindGroup,
-    wide_to_active: Option<BindGroup>,
+    wide_cache: Option<WideCache>,
     gather: BindGroup,
     apply: BindGroup,
     scan: Vec<ScanLevel>,
@@ -213,11 +224,26 @@ impl SelfCollision {
         let (scan, offsets) = create_scan_levels(device, cache, pipeline, &counts, params.bucket_count);
         let bind = |stage: &Stage, buffers: &[&Buffer]| stage.bind(device, cache, buffers);
         let particles = &cloth.particles;
-        let (candidates, wide_to_active) = if params.search_radius > params.diameter {
+        // Without indirect execution use a fresh diameter search every substep.
+        let cache_pipelines = pipeline.neighbor_cache.as_ref().filter(|_| params.search_radius > params.diameter);
+        let (candidates, wide_cache) = if let Some(cache_pipelines) = cache_pipelines {
             let wide = allocate_storage(device, "VBD self-contact wide rows", candidate_bytes);
-            let search = bind(&pipeline.wide_rows, &[&uniform, particles, &counts, &offsets, &ids, &rest, &wide]);
-            let filter = bind(&pipeline.active_rows, &[&uniform, particles, &counts, &offsets, &ids, &rest, &rows, stats, &wide]);
-            (search, Some(filter))
+            let built = allocate_storage(device, "VBD self-contact build positions", history_bytes);
+            let vote = allocate_storage(device, "VBD self-contact rebuild vote", 4);
+            let args = device.create_buffer(&BufferDescriptor {
+                label: Some("VBD self-contact build dispatches"),
+                size: DISPATCH_BYTES * scan.len() as u64,
+                usage: BufferUsages::STORAGE | BufferUsages::INDIRECT,
+                mapped_at_creation: false,
+            });
+            let search = bind(&cache_pipelines.wide_rows, &[&uniform, particles, &counts, &offsets, &ids, &rest, &wide, &built]);
+            let cache = WideCache {
+                check: bind(&cache_pipelines.check, &[&uniform, particles, &built, &vote]),
+                decide: bind(&cache_pipelines.decide, &[&uniform, &vote, &args, stats]),
+                filter: bind(&cache_pipelines.active_rows, &[&uniform, particles, &counts, &offsets, &ids, &rest, &rows, stats, &wide]),
+                args,
+            };
+            (search, Some(cache))
         } else {
             (bind(&pipeline.candidates, &[&uniform, particles, &counts, &offsets, &ids, &rest, &rows, stats]), None)
         };
@@ -226,7 +252,7 @@ impl SelfCollision {
             count: bind(&pipeline.count, &[&uniform, particles, &counts, stats]),
             scatter: bind(&pipeline.scatter, &[&uniform, particles, &cursors, &offsets, &ids]),
             candidates,
-            wide_to_active,
+            wide_cache,
             gather: bind(&pipeline.gather, &[&uniform, particles, &cloth.previous_positions, &rest, &rows, &corrections]),
             apply: bind(&pipeline.apply, &[&uniform, &corrections, particles, stats]),
             scan,
@@ -241,8 +267,16 @@ impl SelfCollision {
         cache: &'a PipelineCache,
         pipeline: &SelfCollisionPipeline,
     ) -> Option<SelfCollisionStep<'a>> {
-        let (candidates, wide_to_active) = match &self.wide_to_active {
-            Some(group) => (pipeline.wide_rows.ready(cache)?, Some((pipeline.active_rows.ready(cache)?, group))),
+        let (candidates, wide) = match &self.wide_cache {
+            Some(bindings) => {
+                let stages = pipeline.neighbor_cache.as_ref()?;
+                (stages.wide_rows.ready(cache)?, Some(WideStep {
+                    bindings,
+                    check: stages.check.ready(cache)?,
+                    decide: stages.decide.ready(cache)?,
+                    filter: stages.active_rows.ready(cache)?,
+                }))
+            }
             None => (pipeline.candidates.ready(cache)?, None),
         };
         Some(SelfCollisionStep {
@@ -253,11 +287,18 @@ impl SelfCollision {
             add_offsets: pipeline.add_offsets.ready(cache)?,
             scatter: pipeline.scatter.ready(cache)?,
             candidates,
-            wide_to_active,
+            wide,
             gather: pipeline.gather.ready(cache)?,
             apply: pipeline.apply.ready(cache)?,
         })
     }
+}
+
+struct WideStep<'a> {
+    bindings: &'a WideCache,
+    check: &'a ComputePipeline,
+    decide: &'a ComputePipeline,
+    filter: &'a ComputePipeline,
 }
 
 pub(crate) struct SelfCollisionStep<'a> {
@@ -268,7 +309,7 @@ pub(crate) struct SelfCollisionStep<'a> {
     add_offsets: &'a ComputePipeline,
     scatter: &'a ComputePipeline,
     candidates: &'a ComputePipeline,
-    wide_to_active: Option<(&'a ComputePipeline, &'a BindGroup)>,
+    wide: Option<WideStep<'a>>,
     gather: &'a ComputePipeline,
     apply: &'a ComputePipeline,
 }
@@ -277,25 +318,38 @@ impl SelfCollisionStep<'_> {
     pub fn rebuild_neighbors(&self, pass: &mut ComputePass<'_>) {
         let cloth = self.cloth;
         let groups = cloth.particle_workgroups;
-        dispatch(pass, self.clear, &cloth.clear, cloth.bucket_workgroups);
-        dispatch(pass, self.count, &cloth.count, groups);
-        for level in &cloth.scan {
-            dispatch(pass, self.scan_blocks, &level.blocks, level.workgroups);
+        if let Some(wide) = &self.wide {
+            dispatch(pass, wide.check, &wide.bindings.check, groups);
+            dispatch(pass, wide.decide, &wide.bindings.decide, 1);
         }
-        for level in cloth.scan.iter().rev() {
+        let mut build = |pipeline: &ComputePipeline, binding: &BindGroup, groups, level: usize| {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, binding, &[]);
+            if let Some(wide) = &self.wide {
+                pass.dispatch_workgroups_indirect(&wide.bindings.args, level as u64 * DISPATCH_BYTES);
+            } else {
+                pass.dispatch_workgroups(groups, 1, 1);
+            }
+        };
+        build(self.clear, &cloth.clear, cloth.bucket_workgroups, 0);
+        build(self.count, &cloth.count, groups, 0);
+        for (i, level) in cloth.scan.iter().enumerate() {
+            build(self.scan_blocks, &level.blocks, level.workgroups, i);
+        }
+        for (i, level) in cloth.scan.iter().enumerate().rev() {
             if let Some(binding) = &level.add_offsets {
-                dispatch(pass, self.add_offsets, binding, level.workgroups);
+                build(self.add_offsets, binding, level.workgroups, i);
             }
         }
-        dispatch(pass, self.scatter, &cloth.scatter, groups);
-        dispatch(pass, self.candidates, &cloth.candidates, groups);
+        build(self.scatter, &cloth.scatter, groups, 0);
+        build(self.candidates, &cloth.candidates, groups, 0);
     }
 
     pub fn project_contacts(&self, pass: &mut ComputePass<'_>) {
         let cloth = self.cloth;
         let groups = cloth.particle_workgroups;
-        if let Some((pipeline, group)) = self.wide_to_active {
-            dispatch(pass, pipeline, group, groups);
+        if let Some(wide) = &self.wide {
+            dispatch(pass, wide.filter, &wide.bindings.filter, groups);
         }
         dispatch(pass, self.gather, &cloth.gather, groups);
         dispatch(pass, self.apply, &cloth.apply, groups);
