@@ -25,6 +25,7 @@ pub(crate) struct RigidColliderVertices {
 pub(crate) struct GpuCollider {
     pub rigid: Option<RigidColliderVertices>,
     pub indices: Buffer,
+    pub source_key: Buffer,
     pub nodes: Buffer,
     pub triangle_refs: Buffer,
     pub motion: ColliderContactMotion,
@@ -55,12 +56,21 @@ impl GpuCollider {
                 mapped_at_creation: false,
             }),
         });
+        let indices = device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("xpbd collider indices"),
+            contents: bytemuck::cast_slice(&prepared.indices),
+            usage: BufferUsages::STORAGE,
+        });
+        // Each collider upload owns a unique index buffer. Its nonzero ID
+        // identifies both instance and source generation, independent of refits.
+        let key = std::num::NonZeroU32::from(indices.id()).get();
         Self {
             rigid,
-            indices: device.create_buffer_with_data(&BufferInitDescriptor {
-                label: Some("xpbd collider indices"),
-                contents: bytemuck::cast_slice(&prepared.indices),
-                usage: BufferUsages::STORAGE,
+            indices,
+            source_key: device.create_buffer_with_data(&BufferInitDescriptor {
+                label: Some("vbd collider source key"),
+                contents: bytemuck::bytes_of(&key),
+                usage: BufferUsages::UNIFORM,
             }),
             nodes: device.create_buffer_with_data(&BufferInitDescriptor {
                 label: Some("xpbd collider nodes"),

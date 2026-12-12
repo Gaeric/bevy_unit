@@ -60,8 +60,8 @@ struct Incident {
     corner: u32,
 }
 
-// WGSL NormalContact: vec4 point/distance, vec3 normal, u32 friction flag.
-const CONTACT_STRIDE: u64 = 32;
+// WGSL ContactRecord: 32-byte NormalContact + current and previous 8-byte winner keys.
+const CONTACT_STRIDE: u64 = 48;
 
 pub(crate) enum VbdCollider<'a> {
     Static(&'a BindGroup),

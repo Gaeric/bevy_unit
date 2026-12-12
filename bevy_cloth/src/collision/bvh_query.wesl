@@ -179,9 +179,57 @@ fn empty_hit() -> QueryHit {
     );
 }
 
+// Evaluate a previous triangle on exactly the same current vertices and with
+// the same relative-coordinate arithmetic as an ordinary leaf candidate.
+fn triangle_point(p: vec3<f32>, triangle_id: u32) -> QueryHit {
+    let base = triangle_id * 3u;
+    let a = world_positions[indices[base]].xyz;
+    let b = world_positions[indices[base + 1u]].xyz;
+    let c = world_positions[indices[base + 2u]].xyz;
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let bary = closest_triangle_barycentric(ab, ac, ap);
+    let offset_from_a = bary.y * ab + bary.z * ac;
+    let point = a + offset_from_a;
+    let delta = ap - offset_from_a;
+    let distance_squared = dot(delta, delta);
+    var hit = empty_hit();
+    if !finite_vector(bary) || !finite_vector(point) || !finite_scalar(distance_squared) {
+        hit.status = QUERY_NUMERIC_ERROR;
+        return hit;
+    }
+    hit.point = vec4<f32>(point, distance_squared);
+    hit.barycentric = vec4<f32>(bary, 0.0);
+    hit.triangle_id = triangle_id;
+    return hit;
+}
+
+const UNBOUNDED: f32 = 3.402823466e38;
+
+// XPBD and debug always start their traversal without a bound.
+fn closest_hit(p: vec3<f32>) -> QueryHit {
+    return traverse_closest(p, UNBOUNDED);
+}
+
+fn closest_hit_with_hint(p: vec3<f32>, triangle: u32) -> QueryHit {
+    if triangle < arrayLength(&indices) / 3u {
+        let hint = triangle_point(p, triangle);
+        if hint.status == QUERY_OK {
+            let hit = traverse_closest(p, hint.point.w);
+            // A rounded box distance can exceed the computed triangle distance.
+            // If the bounded traversal found nothing, retry without the hint.
+            if hit.status != QUERY_OK || hit.triangle_id != INVALID_TRIANGLE {
+                return hit;
+            }
+        }
+    }
+    return closest_hit(p);
+}
+
 // Geometry and tree indices are validated by CPU preparation.
 // Returns an unsigned global nearest point, not an inside/outside decision.
-fn closest_hit(p: vec3<f32>) -> QueryHit {
+fn traverse_closest(p: vec3<f32>, hint_distance: f32) -> QueryHit {
     var hit = empty_hit();
     if !finite_vector(p) {
         hit.status = QUERY_NUMERIC_ERROR;
@@ -192,7 +240,7 @@ fn closest_hit(p: vec3<f32>) -> QueryHit {
         return hit;
     }
 
-    var best_distance = bitcast<f32>(0x7f7fffffu);
+    var best_distance = hint_distance;
     var stack: array<u32, STACK_CAPACITY>;
     stack[0] = 0u;
     var stack_size = 1u;
@@ -225,30 +273,17 @@ fn closest_hit(p: vec3<f32>) -> QueryHit {
         if node.primitive_count > 0u {
             for (var offset = 0u; offset < node.primitive_count; offset += 1u) {
                 let triangle_id = triangle_refs[node.first_index + offset];
-                let base = triangle_id * 3u;
-                let a = world_positions[indices[base]].xyz;
-                let b = world_positions[indices[base + 1u]].xyz;
-                let c = world_positions[indices[base + 2u]].xyz;
-                let ab = b - a;
-                let ac = c - a;
-                let ap = p - a;
-                let bary = closest_triangle_barycentric(ab, ac, ap);
-                let offset_from_a = bary.y * ab + bary.z * ac;
-                let point = a + offset_from_a;
-                let delta = ap - offset_from_a;
-                let distance_squared = dot(delta, delta);
-
-                if !finite_vector(bary) || !finite_vector(point)
-                    || !finite_scalar(distance_squared)
-                {
-                    hit.status = QUERY_NUMERIC_ERROR;
+                let candidate = triangle_point(p, triangle_id);
+                if candidate.status != QUERY_OK {
+                    hit.status = candidate.status;
                     return hit;
                 }
-                if hit.triangle_id == INVALID_TRIANGLE || distance_squared < best_distance {
-                    best_distance = distance_squared;
-                    hit.point = vec4<f32>(point, distance_squared);
-                    hit.barycentric = vec4<f32>(bary, 0.0);
-                    hit.triangle_id = triangle_id;
+                // Accept equality only for the first actual hit. A hint is
+                // a pruning bound, never the winner of an equal-distance tie.
+                if candidate.point.w < best_distance ||
+                    (hit.triangle_id == INVALID_TRIANGLE && candidate.point.w == best_distance) {
+                    best_distance = candidate.point.w;
+                    hit = candidate;
                 }
             }
             continue;
