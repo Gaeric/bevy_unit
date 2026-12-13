@@ -1,0 +1,8 @@
+tinyNeDO
+Copyright 2026 wrong-nebula
+
+This project is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Based on Neural Deformable Optimizer (NeDO) by Jingyu Zhou et al.
+https://zhoujingyu.com/nedo/
+https://github.com/zhojyu/nedo (Apache License 2.0)
