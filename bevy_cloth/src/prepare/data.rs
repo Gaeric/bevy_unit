@@ -38,6 +38,11 @@ pub(crate) enum ConstraintSchedule {
         material: crate::components::ClothVbdMaterial,
         contact_stiffness: f32,
     },
+    TinyNedoV3 {
+        rest: super::vbd::VbdRestData,
+        material: crate::components::ClothVbdMaterial,
+        graph: super::TinyNedoGraph,
+    },
 }
 
 /// Initial cloth data prepared on the CPU.

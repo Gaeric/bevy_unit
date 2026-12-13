@@ -319,6 +319,7 @@ fn check_scene_ready(
     let solver: &[&str] = match scene.solver {
         ClothSolver::ColoredGs => &["xpbd solve_stretch", "xpbd solve_bending"],
         ClothSolver::Jacobi => &["solve_stretch_jacobi", "solve_bend_jacobi", "apply_jacobi"],
+        ClothSolver::TinyNedoV3 => unreachable!("tinyNeDO is not offered in the contact scenes"),
         ClothSolver::Vbd => &[
             "predict_vbd",
             "solve_vbd_color",

@@ -38,9 +38,13 @@ pub enum ClothSolver {
     /// Vertex block descent with elastic energies and optional mesh contact.
     /// Requires `ClothVbdMaterial`.
     Vbd,
+    /// tinyNeDO v3 learned update using the VBD elastic material and hard pins.
+    /// Requires `ClothVbdMaterial` with zero damping. Long-range attachments,
+    /// external friction, VBD contact and self-collision are not supported.
+    TinyNedoV3,
 }
 
-/// Elastic and dissipative material for VBD. Add alongside `Cloth` and `ClothSolver::Vbd`.
+/// Elastic material for VBD and tinyNeDO v3, with optional damping for VBD.
 /// Coefficients must be finite and nonnegative. A term is omitted only when both
 /// its elasticity and its damping are zero.
 #[derive(Component, Clone, Copy, Debug, Default)]

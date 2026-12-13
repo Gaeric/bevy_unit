@@ -64,15 +64,18 @@ impl ClothBuffers {
                 [x, y, z, 0.0]
             })
             .collect();
-        let vbd = matches!(prepared.schedule, ConstraintSchedule::Vbd { .. });
-        if vbd {
-            // Keep the history prefix shared with velocity reconstruction. VBD
+        let uses_energy = matches!(
+            prepared.schedule,
+            ConstraintSchedule::Vbd { .. } | ConstraintSchedule::TinyNedoV3 { .. }
+        );
+        if uses_energy {
+            // Keep the history prefix shared with velocity reconstruction. Energy solvers
             // writes the fixed inertia targets in the second half on prediction.
             previous_positions.resize(2 * prepared.particles.len(), [0.0; 4]);
         }
         let storage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
         let uniform = BufferUsages::UNIFORM | BufferUsages::COPY_DST;
-        let stretch = (!vbd).then(|| {
+        let stretch = (!uses_energy).then(|| {
             let lambdas = vec![0.0_f32; prepared.stretch_constraints.len()];
             StretchBuffers {
                 constraints: device.create_buffer_with_data(&BufferInitDescriptor {

@@ -74,17 +74,17 @@ pub(crate) fn prepare_added_cloths(
             );
             continue;
         }
-        let mesh_solver = if *solver == ClothSolver::Vbd {
-            let Some(material) = material else {
-                warn!(?entity, "VBD requires ClothVbdMaterial");
+        let mesh_solver = match super::mesh::MeshSolver::resolve(
+            *solver,
+            material.copied(),
+            vbd_contact.map(|contact| contact.stiffness),
+            friction.is_some(),
+        ) {
+            Ok(solver) => solver,
+            Err(error) => {
+                warn!(?entity, ?solver, %error, "cloth preparation failed");
                 continue;
-            };
-            super::mesh::MeshSolver::Vbd {
-                material: *material,
-                contact_stiffness: vbd_contact.map_or(0.0, |contact| contact.stiffness),
             }
-        } else {
-            (*solver).into()
         };
         let pins = dynamic.map_or(&[][..], |attachments| attachments.0.as_slice());
         let mut prepared = match super::mesh::prepare_mesh(
@@ -107,7 +107,7 @@ pub(crate) fn prepare_added_cloths(
         };
         let (stretch_colors, bend_colors, vertex_colors) = match &prepared.schedule {
             ConstraintSchedule::ColoredGs(gs) => (gs.stretch_colors.len(), gs.bend_colors.len(), 0),
-            ConstraintSchedule::Jacobi(_) => (0, 0, 0),
+            ConstraintSchedule::Jacobi(_) | ConstraintSchedule::TinyNedoV3 { .. } => (0, 0, 0),
             ConstraintSchedule::Vbd { rest, .. } => (0, 0, rest.colors.len()),
         };
         let step_params = StepParams {

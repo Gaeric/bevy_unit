@@ -28,6 +28,7 @@ pub(crate) enum ConstraintBindGroups {
     ColoredGs(ColoredGsBindGroups),
     Jacobi(Option<JacobiBindGroups>),
     Vbd(VbdBindings),
+    TinyNedoV3(Box<super::neural::NeuralCloth>),
 }
 
 pub(crate) fn upload_cloths(
@@ -64,6 +65,23 @@ pub(crate) fn upload_cloths(
         {
             warn!(?entity, %error, "VBD cloth GPU preparation failed");
             continue;
+        }
+        // Check the largest shared buffer before allocating or binding any of them.
+        // The neural network and its incident arrays have additional, separate limits.
+        if matches!(prepared.schedule, ConstraintSchedule::TinyNedoV3 { .. }) {
+            let bytes = u64::from(step_params.particle_count) * 32;
+            let limits = device.limits();
+            if bytes
+                > limits
+                    .max_buffer_size
+                    .min(limits.max_storage_buffer_binding_size)
+            {
+                warn!(
+                    ?entity,
+                    bytes, "tinyNeDO substep history exceeds storage limit"
+                );
+                continue;
+            }
         }
         let cloth_buffers = ClothBuffers::new(&device, prepared, step_params);
         let gpu_attachments = match targets {
@@ -129,6 +147,25 @@ pub(crate) fn upload_cloths(
             ConstraintSchedule::Jacobi(schedule) => ConstraintBindGroups::Jacobi(
                 jacobi_layouts.create_bind_groups(&device, &cache, &cloth_buffers, schedule),
             ),
+            ConstraintSchedule::TinyNedoV3 {
+                rest,
+                material,
+                graph,
+            } => {
+                match super::neural::NeuralCloth::new(
+                    &device,
+                    &cloth_buffers,
+                    rest,
+                    *material,
+                    graph,
+                ) {
+                    Ok(neural) => ConstraintBindGroups::TinyNedoV3(Box::new(neural)),
+                    Err(error) => {
+                        warn!(?entity, %error, "tinyNeDO GPU preparation failed");
+                        continue;
+                    }
+                }
+            }
             ConstraintSchedule::Vbd {
                 rest,
                 material,

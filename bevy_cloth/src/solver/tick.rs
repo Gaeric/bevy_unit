@@ -267,10 +267,7 @@ pub(crate) fn simulate_cloths(
     } else {
         None
     };
-    let Some(update_velocity) = cache.get_compute_pipeline(integration_pipelines.update_velocity)
-    else {
-        return;
-    };
+    let update_velocity = cache.get_compute_pipeline(integration_pipelines.update_velocity);
     // Transform/refit record before this system. Elastic-only VBD need not wait for them.
     let collider_geometry_ready = [
         transform_pipeline.transform_vertices,
@@ -326,6 +323,32 @@ pub(crate) fn simulate_cloths(
         if attachments.is_some() && apply_attachments.is_none() {
             continue;
         }
+        if let ConstraintBindGroups::TinyNedoV3(neural) = constraint_bindings {
+            let cursor = simulation.tick_cursor.get_or_insert(ticks.requested);
+            while *cursor < ticks.requested {
+                for substep in 0..settings.substeps {
+                    let mut pass =
+                        context
+                            .command_encoder()
+                            .begin_compute_pass(&ComputePassDescriptor {
+                                label: Some("tinyNeDO collision-free substep"),
+                                timestamp_writes: None,
+                            });
+                    neural.predict(&mut pass);
+                    if substep == 0
+                        && let Some((pins, pipeline)) = attachments.zip(apply_attachments)
+                    {
+                        pins.record_in_pass(&mut pass, pipeline);
+                    }
+                    neural.solve_and_finish(&mut pass, settings.iterations);
+                }
+                *cursor += 1;
+            }
+            continue;
+        }
+        let Some(update_velocity) = update_velocity else {
+            continue;
+        };
         let self_contact = match self_collision {
             Some(collision) => {
                 let Some(step) = collision.ready(&cache, &self_collision_pipeline) else {

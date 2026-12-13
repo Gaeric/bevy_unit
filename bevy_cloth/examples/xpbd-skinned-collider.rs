@@ -231,6 +231,7 @@ fn main() {
         ClothSolver::ColoredGs => "XPBD",
         ClothSolver::Jacobi => "Jacobi",
         ClothSolver::Vbd => "VBD",
+        ClothSolver::TinyNedoV3 => unreachable!("tinyNeDO does not implement mesh contact"),
     };
     println!(
         "{solver_name} skinned collider probe passed (pose versions {initial_version} -> {bent_version})"

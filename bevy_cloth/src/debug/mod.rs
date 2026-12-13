@@ -232,7 +232,7 @@ fn prepare_capture(
     let solver = match &cloth.schedule {
         ConstraintSchedule::ColoredGs(_) => ClothSolver::ColoredGs,
         ConstraintSchedule::Jacobi(_) => ClothSolver::Jacobi,
-        ConstraintSchedule::Vbd { .. } => {
+        ConstraintSchedule::Vbd { .. } | ConstraintSchedule::TinyNedoV3 { .. } => {
             request.complete(Err(ClothCaptureError::UnsupportedSolver));
             return;
         }

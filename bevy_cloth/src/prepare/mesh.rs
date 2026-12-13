@@ -19,13 +19,41 @@ use super::{
     vbd::VbdRestData,
 };
 
-/// Solver choice with the material already resolved for VBD.
+/// Solver choice with the required elastic material resolved.
 pub(super) enum MeshSolver {
     Xpbd(ClothSolver),
     Vbd {
         material: ClothVbdMaterial,
         contact_stiffness: f32,
     },
+    TinyNedoV3(ClothVbdMaterial),
+}
+
+impl MeshSolver {
+    pub fn resolve(
+        solver: ClothSolver,
+        material: Option<ClothVbdMaterial>,
+        contact_stiffness: Option<f32>,
+        has_external_friction: bool,
+    ) -> Result<Self, String> {
+        match solver {
+            ClothSolver::ColoredGs | ClothSolver::Jacobi => Ok(Self::Xpbd(solver)),
+            ClothSolver::Vbd => Ok(Self::Vbd {
+                material: material.ok_or("VBD requires ClothVbdMaterial")?,
+                contact_stiffness: contact_stiffness.unwrap_or(0.0),
+            }),
+            ClothSolver::TinyNedoV3 => {
+                let material = material.ok_or("tinyNeDO requires ClothVbdMaterial")?;
+                if contact_stiffness.is_some() {
+                    return Err("tinyNeDO does not support ClothVbdContact".into());
+                }
+                if has_external_friction {
+                    return Err("tinyNeDO does not support ClothExternalFriction".into());
+                }
+                Ok(Self::TinyNedoV3(material))
+            }
+        }
+    }
 }
 
 impl From<ClothSolver> for MeshSolver {
@@ -336,6 +364,35 @@ pub(super) fn prepare_mesh(
                 },
             )
         }
+        MeshSolver::TinyNedoV3(material) => {
+            if material.membrane_damping != 0.0 || material.bend_damping != 0.0 {
+                return Err("tinyNeDO requires zero membrane and bend damping".into());
+            }
+            if !material.is_valid() {
+                return Err(
+                    "tinyNeDO stiffnesses and membrane stiffness sum must be finite and nonnegative"
+                        .into(),
+                );
+            }
+            if long_range.is_some() {
+                return Err("tinyNeDO does not support ClothLongRangeAttachments".into());
+            }
+            if self_collision.is_some() {
+                return Err("tinyNeDO does not support ClothSelfCollision".into());
+            }
+            let rest = VbdRestData::new(&particles, &indices, &anchors, material)?;
+            let graph = super::TinyNedoGraph::new(particles.len(), &indices)?;
+            (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                ConstraintSchedule::TinyNedoV3 {
+                    rest,
+                    material,
+                    graph,
+                },
+            )
+        }
     };
 
     let self_collision = self_collision
@@ -452,7 +509,9 @@ fn prepare_xpbd(
                 ConstraintSchedule::Jacobi(schedule),
             )
         }
-        ClothSolver::Vbd => unreachable!("VBD uses its own rest geometry"),
+        ClothSolver::Vbd | ClothSolver::TinyNedoV3 => {
+            return Err(format!("{solver:?} requires ClothVbdMaterial"));
+        }
     };
     Ok((stretch_constraints, bend_constraints, tethers, schedule))
 }
@@ -528,6 +587,114 @@ mod tests {
         assert!(prepared.stretch_constraints.is_empty());
         assert!(prepared.bend_constraints.is_empty());
         assert!(prepared.tethers.is_empty());
+    }
+
+    #[test]
+    fn tinynedo_rejects_unsupported_inputs() {
+        let material = ClothVbdMaterial::default();
+        let resolve = |mat, contact, friction| {
+            MeshSolver::resolve(ClothSolver::TinyNedoV3, mat, contact, friction)
+        };
+        for (result, expected) in [
+            (resolve(None, None, false), "ClothVbdMaterial"),
+            (resolve(Some(material), Some(0.0), false), "ClothVbdContact"),
+            (resolve(Some(material), None, true), "ClothExternalFriction"),
+        ] {
+            assert!(result.err().expect("expected rejection").contains(expected));
+        }
+        let prepare = |mat, features| {
+            prepare_mesh(
+                &hinge_mesh(),
+                &GlobalTransform::IDENTITY,
+                &config(),
+                &[],
+                resolve(Some(mat), None, false).unwrap(),
+                features,
+            )
+        };
+        for mat in [
+            ClothVbdMaterial {
+                membrane_damping: 0.1,
+                ..material
+            },
+            ClothVbdMaterial {
+                bend_damping: 0.1,
+                ..material
+            },
+        ] {
+            assert!(
+                prepare(mat, MeshFeatures::default())
+                    .unwrap_err()
+                    .contains("damping")
+            );
+        }
+        let invalid = ClothVbdMaterial {
+            shear: f32::NAN,
+            ..material
+        };
+        assert!(prepare(invalid, MeshFeatures::default()).is_err());
+        let lra = MeshFeatures {
+            long_range: Some(ClothLongRangeAttachments { compliance: 0.0 }),
+            ..default()
+        };
+        assert!(
+            prepare(material, lra)
+                .unwrap_err()
+                .contains("ClothLongRangeAttachments")
+        );
+        let self_contact = MeshFeatures {
+            self_collision: Some(ClothSelfCollision {
+                diameter: 0.1,
+                friction: 0.0,
+                neighbor_capacity: 8,
+            }),
+            ..default()
+        };
+        assert!(
+            prepare(material, self_contact)
+                .unwrap_err()
+                .contains("ClothSelfCollision")
+        );
+    }
+
+    #[test]
+    fn tinynedo_prepares_rest_elements_and_keeps_both_pin_types_in_the_graph() {
+        let mut config = config();
+        config.attachments.push(FixedAttachment {
+            particle: 2,
+            position: Vec3::Z,
+        });
+        let dynamic = DynamicAttachment {
+            particle: 3,
+            target: Entity::PLACEHOLDER,
+            local_offset: Vec3::ZERO,
+        };
+        let material = ClothVbdMaterial {
+            shear: 1.0,
+            bend: 1.0,
+            ..default()
+        };
+        let cloth = prepare_mesh(
+            &hinge_mesh(),
+            &GlobalTransform::IDENTITY,
+            &config,
+            &[dynamic],
+            MeshSolver::TinyNedoV3(material),
+            MeshFeatures::default(),
+        )
+        .unwrap();
+        let ConstraintSchedule::TinyNedoV3 { rest, graph, .. } = cloth.schedule else {
+            panic!("expected tinyNeDO schedule");
+        };
+        assert_eq!(rest.membranes[0].rest_area, 0.5);
+        assert_eq!(rest.hinges[0].rest_angle, 0.0);
+        assert_eq!(graph.cluster_id, [0; 4]);
+        assert_eq!(cloth.particles[2].position, Vec3::Z.to_array());
+        assert_eq!(cloth.particles[2].inv_mass, 0.0);
+        assert_eq!(cloth.particles[3].position, [0.0, -1.0, 0.0]);
+        assert_eq!(cloth.particles[3].inv_mass, 0.0);
+        assert!(cloth.stretch_constraints.is_empty() && cloth.bend_constraints.is_empty());
+        assert!(cloth.tethers.is_empty() && cloth.self_collision.is_none());
     }
 
     #[test]
