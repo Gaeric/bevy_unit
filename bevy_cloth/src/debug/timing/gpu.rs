@@ -112,11 +112,12 @@ fn extract_target(
     timings.frame += 1;
     timings.output_attempted = false;
 
-    let capabilities = Capabilities::new(
+    let mut capabilities = Capabilities::new(
         device.features(),
         device.limits().max_buffer_size,
         queue.get_timestamp_period(),
     );
+    capabilities.detail &= control.stage_detail;
     let session = {
         let mut session = control.session();
         if !capabilities.output {

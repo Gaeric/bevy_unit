@@ -346,6 +346,19 @@ pub(crate) fn simulate_cloths(
                 continue;
             }
             while *cursor < ticks.requested {
+                let mut sample = timings.as_deref_mut().and_then(|timings| {
+                    timings.begin_tick(
+                        entity,
+                        *cursor + 1,
+                        settings.substeps,
+                        settings.iterations,
+                        false,
+                        context.render_device(),
+                    )
+                });
+                if let Some(sample) = &mut sample {
+                    sample.begin(context.command_encoder());
+                }
                 for substep in 0..settings.substeps {
                     let mut pass =
                         context
@@ -374,6 +387,9 @@ pub(crate) fn simulate_cloths(
                         }
                     }
                     neural.reconstruct_velocity(&mut pass);
+                }
+                if let (Some(timings), Some(sample)) = (timings.as_deref_mut(), sample) {
+                    timings.finish_tick(sample, context.command_encoder());
                 }
                 *cursor += 1;
             }

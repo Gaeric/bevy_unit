@@ -8,10 +8,21 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub(crate) use gpu::{OutputTiming, RenderTimings, TickTiming};
 
 /// Main-world control and statistics for the GPU timing session installed by `ClothDebugPlugin`.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct ClothGpuTimings {
     target: Option<Entity>,
+    stage_detail: bool,
     shared: Arc<Mutex<Session>>,
+}
+
+impl Default for ClothGpuTimings {
+    fn default() -> Self {
+        Self {
+            target: None,
+            stage_detail: true,
+            shared: Default::default(),
+        }
+    }
 }
 
 impl ClothGpuTimings {
@@ -26,6 +37,18 @@ impl ClothGpuTimings {
 
     pub fn target(&self) -> Option<Entity> {
         self.target
+    }
+
+    /// Enable VBD stage timestamps when supported (default: true). Disable for whole-tick
+    /// comparisons. Changing this setting starts a fresh session for the selected cloth.
+    pub fn set_stage_detail(&mut self, enabled: bool) {
+        if self.stage_detail == enabled {
+            return;
+        }
+        self.stage_detail = enabled;
+        if self.target.is_some() {
+            self.session().select(true);
+        }
     }
 
     /// Clear the peak without resetting the mean. Already captured ticks cannot become the new peak.

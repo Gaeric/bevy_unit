@@ -77,6 +77,29 @@ fn changing_target_clears_everything_and_rejects_old_work_even_on_reselection() 
 }
 
 #[test]
+fn changing_stage_detail_restarts_only_the_active_session() {
+    let mut timings = ClothGpuTimings::default();
+    assert!(timings.stage_detail);
+    timings.set_stage_detail(false);
+    assert_eq!(timings.snapshot().status, TimingStatus::Off);
+
+    timings.set_target(Some(Entity::PLACEHOLDER));
+    assert!(!timings.stage_detail);
+    let id = timings.session().id;
+    let stamp = timings.session().capture(id).unwrap();
+    timings.session().add_tick(stamp, sample(1, 2.0));
+    timings.set_stage_detail(false);
+    assert_eq!(timings.snapshot().samples, 1);
+
+    timings.set_stage_detail(true);
+    timings.session().add_tick(stamp, sample(2, 3.0));
+    assert_eq!(timings.target(), Some(Entity::PLACEHOLDER));
+    assert_eq!(timings.snapshot().status, TimingStatus::Pending);
+    assert_eq!(timings.snapshot().samples, 0);
+    assert_eq!(timings.snapshot().peak, None);
+}
+
+#[test]
 fn output_keeps_the_latest_sampled_frame_without_affecting_ticks() {
     let mut session = Session::default();
     session.select(true);
