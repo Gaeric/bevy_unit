@@ -147,10 +147,14 @@
    检查挂点不动、无重力不漂移、重力下垂，以及同一扰动下 10 轮残差低于 1 轮。最后应打印 =tinyNeDO v3 headless hang passed=。
 
    在带 =Mesh3d + Cloth= 的实体上添加 =ClothSolver::TinyNedoV3= 和显式的 =ClothVbdMaterial=。
-   复用质量、挂点、膜和铰链静止几何以及 Mesh 输出；两个材料阻尼必须为零，不支持 LRA、外部摩擦、网格或自碰撞。
+   复用质量、挂点、膜和铰链静止几何以及 Mesh 输出；两个材料阻尼必须为零，不支持 LRA、外部摩擦或自碰撞。
    子步固定惯性目标、重置网络历史；每轮从同一份位置收集正能量梯度，执行 v3 前向，再更新位置、保存实际位移。
    仅当全布自由行都在 f32 舍入误差量级时抑制位移，以免归一化把静止误差放大；这不是能量下降保证。
    FP32 权重、绑定和管线在初始化时准备，求解迭代不回读 GPU。此例不测大网格收敛或性能。
+** 静态网格法向接触
+   给静止的 =Mesh3d= 实体加 =VbdStaticCollider=（自动添加 =MeshCollider=），并与布料使用相同的 =CollisionGroup=，默认组为 0。
+   不给 tinyNeDO 布料加 =ClothVbdContact=：这里不是刚度惩罚项。每个子步在最后一轮网络更新后，依次对已就绪的静态碰撞体做 BVH 法向投影，
+   沿用 =Cloth::collision_margin= 和 =double_sided=，跳过硬挂点，再用修正后的位置重建速度。只做离散接触，不支持运动或蒙皮碰撞体。
 ** GPU 回归测试
    =cargo test -j 2 -p bevy_cloth --lib neural -- --ignored --nocapture= 显式运行两项需要计算设备的测试：
    - 前向：实际求解器读取同一份含挂点的输入（625 个顶点、40 个簇、3 个超级簇）。位移相对无穷范数误差须 ≤ 3e-5，

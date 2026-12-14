@@ -39,8 +39,9 @@ pub enum ClothSolver {
     /// Requires `ClothVbdMaterial`.
     Vbd,
     /// tinyNeDO v3 learned update using the VBD elastic material and hard pins.
-    /// Requires `ClothVbdMaterial` with zero damping. Long-range attachments,
-    /// external friction, VBD contact and self-collision are not supported.
+    /// Requires `ClothVbdMaterial` with zero damping. Projects free vertices against
+    /// same-group `VbdStaticCollider` meshes after each substep's learned updates.
+    /// No long-range attachments, friction, VBD contact stiffness or self-collision.
     TinyNedoV3,
 }
 
@@ -193,8 +194,8 @@ impl Default for ClothStepSettings {
 #[derive(Component, Debug)]
 pub struct MeshCollider;
 
-/// Opt this mesh into VBD's static normal contact. Its world pose and geometry
-/// must stay fixed during simulation. Compute-skinned meshes do not need this marker.
+/// Opt this mesh into static normal contact for VBD or tinyNeDO v3. Its world
+/// pose and geometry must stay fixed. VBD's skinned contact does not use this marker.
 #[derive(Component, Clone, Copy, Debug, Default, ExtractComponent)]
 #[require(MeshCollider = MeshCollider)]
 #[extract_app(RenderApp)]

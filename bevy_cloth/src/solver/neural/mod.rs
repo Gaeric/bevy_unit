@@ -307,12 +307,15 @@ impl NeuralCloth {
     }
 
     // The caller applies moving pins between prediction and the first gradient.
-    pub(crate) fn solve_and_finish(&self, pass: &mut ComputePass<'_>, iterations: u32) {
+    pub(crate) fn solve(&self, pass: &mut ComputePass<'_>, iterations: u32) {
         for _ in 0..iterations {
             self.record_gradient(pass);
             self.network.record(pass);
             self.apply.record(pass, self.workgroups);
         }
+    }
+
+    pub(crate) fn reconstruct_velocity(&self, pass: &mut ComputePass<'_>) {
         self.velocity.record(pass, self.workgroups);
     }
 }

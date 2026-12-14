@@ -276,10 +276,12 @@ pub(crate) fn simulate_cloths(
     ]
     .into_iter()
     .all(|id| cache.get_compute_pipeline(id).is_some());
+    let normal_contact = cache
+        .get_compute_pipeline(contact_pipeline.stabilize)
+        .filter(|_| collider_geometry_ready);
     let xpbd_stages = cache
         .get_compute_pipeline(integration_pipelines.predict)
-        .zip(cache.get_compute_pipeline(contact_pipeline.stabilize))
-        .filter(|_| collider_geometry_ready);
+        .zip(normal_contact);
     let vbd_predict = vbd_pipelines
         .as_ref()
         .and_then(|pipelines| cache.get_compute_pipeline(pipelines.predict));
@@ -323,15 +325,33 @@ pub(crate) fn simulate_cloths(
         if attachments.is_some() && apply_attachments.is_none() {
             continue;
         }
+        let cloth_group = collision_group.copied().unwrap_or_default();
+        let particle_workgroups = step_params.particle_count.div_ceil(WORKGROUP_SIZE);
         if let ConstraintBindGroups::TinyNedoV3(neural) = constraint_bindings {
             let cursor = simulation.tick_cursor.get_or_insert(ticks.requested);
+            if *cursor >= ticks.requested {
+                continue;
+            }
+            let static_meshes: Vec<_> = colliders
+                .iter()
+                .filter(|(_, _, group, marked)| {
+                    *marked && group.copied().unwrap_or_default() == cloth_group
+                })
+                .filter_map(|(_, refit, _, _)| match refit.ready()? {
+                    (binding, ColliderPose::Rigid(_)) => Some(binding),
+                    (_, ColliderPose::Skinned(_)) => None,
+                })
+                .collect();
+            if !static_meshes.is_empty() && normal_contact.is_none() {
+                continue;
+            }
             while *cursor < ticks.requested {
                 for substep in 0..settings.substeps {
                     let mut pass =
                         context
                             .command_encoder()
                             .begin_compute_pass(&ComputePassDescriptor {
-                                label: Some("tinyNeDO collision-free substep"),
+                                label: Some("tinyNeDO substep"),
                                 timestamp_writes: None,
                             });
                     neural.predict(&mut pass);
@@ -340,7 +360,20 @@ pub(crate) fn simulate_cloths(
                     {
                         pins.record_in_pass(&mut pass, pipeline);
                     }
-                    neural.solve_and_finish(&mut pass, settings.iterations);
+                    neural.solve(&mut pass, settings.iterations);
+                    // Projection is separate from the learned update. Its displacement
+                    // must enter the velocity used to predict the next substep.
+                    if !static_meshes.is_empty()
+                        && let Some(pipeline) = normal_contact
+                    {
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, &contact_bind_group.0, &[]);
+                        for &mesh in &static_meshes {
+                            pass.set_bind_group(1, mesh, &[]);
+                            pass.dispatch_workgroups(particle_workgroups, 1, 1);
+                        }
+                    }
+                    neural.reconstruct_velocity(&mut pass);
                 }
                 *cursor += 1;
             }
@@ -359,8 +392,6 @@ pub(crate) fn simulate_cloths(
             None => None,
         };
         let tether_count = prepared.tethers.len() as u32;
-        let cloth_group = collision_group.copied().unwrap_or_default();
-        let particle_workgroups = step_params.particle_count.div_ceil(WORKGROUP_SIZE);
         let mut vbd_contact_refresh = None;
         let sweep = match (&prepared.schedule, constraint_bindings) {
             (
