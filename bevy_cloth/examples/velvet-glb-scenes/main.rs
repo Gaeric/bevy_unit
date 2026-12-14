@@ -229,7 +229,7 @@ fn rebuild_scene(
         demo.budget,
     )? {
         demo.rebuild = false;
-        if demo.timing_enabled {
+        if demo.timing_enabled && demo.solver != ClothSolver::TinyNedoV3 {
             timings.set_target(Some(cloth));
         }
         commands.insert_resource(SceneReady {
@@ -237,7 +237,11 @@ fn rebuild_scene(
             mesh,
             solver: demo.solver,
             has_dynamic_pin: demo.scene == LegacySceneId::Swirl,
-            has_self_contact: demo.solver != ClothSolver::Vbd || demo.vbd_options.self_contact,
+            has_self_contact: match demo.solver {
+                ClothSolver::ColoredGs | ClothSolver::Jacobi => true,
+                ClothSolver::Vbd => demo.vbd_options.self_contact,
+                ClothSolver::TinyNedoV3 => false,
+            },
             ready: Arc::new(AtomicBool::new(false)),
         });
     }
@@ -299,7 +303,6 @@ fn check_scene_ready(
         *waiting = Some((scene.mesh, Instant::now()));
     }
     let common = [
-        "xpbd update_velocity",
         "xpbd output_mesh",
         "xpbd collider transform_vertices",
         "xpbd collider refit_leaves",
@@ -319,7 +322,8 @@ fn check_scene_ready(
     let solver: &[&str] = match scene.solver {
         ClothSolver::ColoredGs => &["xpbd solve_stretch", "xpbd solve_bending"],
         ClothSolver::Jacobi => &["solve_stretch_jacobi", "solve_bend_jacobi", "apply_jacobi"],
-        ClothSolver::TinyNedoV3 => unreachable!("tinyNeDO is not offered in the contact scenes"),
+        // Neural pipelines are built directly on the device, outside PipelineCache.
+        ClothSolver::TinyNedoV3 => &["stabilize_contact"],
         ClothSolver::Vbd => &[
             "predict_vbd",
             "solve_vbd_color",
@@ -331,9 +335,10 @@ fn check_scene_ready(
     let required = common
         .into_iter()
         .chain(solver.iter().copied())
+        .chain((scene.solver != ClothSolver::TinyNedoV3).then_some("xpbd update_velocity"))
         .chain(
             xpbd.into_iter()
-                .filter(|_| scene.solver != ClothSolver::Vbd),
+                .filter(|_| matches!(scene.solver, ClothSolver::ColoredGs | ClothSolver::Jacobi)),
         )
         .chain(self_contact.into_iter().filter(|_| scene.has_self_contact))
         .chain(
@@ -406,6 +411,8 @@ fn update_hud(
         format!(
             "VBD: static contact, friction μ={friction:.2}, self-contact {self_contact}{frozen}"
         )
+    } else if demo.solver == ClothSolver::TinyNedoV3 {
+        "tinyNeDO: static mesh contact only; no friction or self-contact".to_owned()
     } else {
         "XPBD: mesh contact, friction, particle self-contact".to_owned()
     };

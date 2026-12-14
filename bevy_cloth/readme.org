@@ -155,6 +155,9 @@
    给静止的 =Mesh3d= 实体加 =VbdStaticCollider=（自动添加 =MeshCollider=），并与布料使用相同的 =CollisionGroup=，默认组为 0。
    不给 tinyNeDO 布料加 =ClothVbdContact=：这里不是刚度惩罚项。每个子步在最后一轮网络更新后，依次对已就绪的静态碰撞体做 BVH 法向投影，
    沿用 =Cloth::collision_margin= 和 =double_sided=，跳过硬挂点，再用修正后的位置重建速度。只做离散接触，不支持运动或蒙皮碰撞体。
+   运行 =cargo run -j 2 -p bevy_cloth --example velvet-glb-scenes=，在 Attach 场景选 =tinyNeDO v3=。等 =Paused, tick 0= 后按 Space 播放，
+   从侧面看四角是否固定、布面接触静止球后是否穿过球面或持续抖动。也可切到 Collision 单步观察挂布贴球；球与 VBD 一样固定在 z=-0.5 m。
+   这是 Bevy 网格碰撞的视觉检查，不是上游轨迹对照。
 ** GPU 回归测试
    =cargo test -j 2 -p bevy_cloth --lib neural -- --ignored --nocapture= 显式运行两项需要计算设备的测试：
    - 前向：实际求解器读取同一份含挂点的输入（625 个顶点、40 个簇、3 个超级簇）。位移相对无穷范数误差须 ≤ 3e-5，

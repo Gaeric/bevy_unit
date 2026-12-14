@@ -156,7 +156,7 @@ pub(super) fn spawn_scene(
             spec.resolution
         ));
     }
-    let vbd = solver == ClothSolver::Vbd;
+    let static_colliders = matches!(solver, ClothSolver::Vbd | ClothSolver::TinyNedoV3);
     let dynamic_pin = id == LegacySceneId::Swirl;
     let layered = scene.cloths.len() > 1;
     let pose = Transform::from_matrix(spec.pose());
@@ -190,7 +190,7 @@ pub(super) fn spawn_scene(
     let mut target = None;
     for collider in scene.colliders {
         let (geometry, material) = assets.collider(collider.kind);
-        let transform = collider_pose(&collider, id, vbd);
+        let transform = collider_pose(&collider, id, static_colliders);
         let mut entity = commands.spawn((
             SceneEntity,
             Mesh3d(geometry.clone()),
@@ -198,7 +198,7 @@ pub(super) fn spawn_scene(
             transform,
         ));
         if collider.enabled {
-            if vbd {
+            if static_colliders {
                 entity.insert(VbdStaticCollider);
             } else {
                 entity.insert(MeshCollider);
@@ -207,7 +207,9 @@ pub(super) fn spawn_scene(
         if collider.motion == LegacyColliderMotion::SwirlSlot {
             target = Some(entity.id()); // decorative sphere is the target, not a collider
         }
-        if collider.motion != LegacyColliderMotion::Static && (!vbd || !collider.enabled) {
+        if collider.motion != LegacyColliderMotion::Static
+            && (!static_colliders || !collider.enabled)
+        {
             entity.insert(SceneMotion(collider));
         }
     }
@@ -234,26 +236,37 @@ pub(super) fn spawn_scene(
             iterations: budget.sweeps,
         },
     ));
-    if vbd {
-        cloth.insert((
-            ClothVbdMaterial {
+    let (external_friction, self_contact) = match solver {
+        ClothSolver::ColoredGs | ClothSolver::Jacobi => (true, true),
+        ClothSolver::Vbd | ClothSolver::TinyNedoV3 => {
+            cloth.insert(ClothVbdMaterial {
                 shear: 500.0,
                 area: 500.0,
                 bend: 0.005,
-                ..default()
-            },
-            ClothVbdContact { stiffness: 200.0 },
-        ));
-    }
-    if !vbd || vbd_options.friction {
+                membrane_damping: 0.0,
+                bend_damping: 0.0,
+            });
+            if solver == ClothSolver::Vbd {
+                cloth.insert(ClothVbdContact { stiffness: 200.0 });
+                (vbd_options.friction, vbd_options.self_contact)
+            } else {
+                (false, false)
+            }
+        }
+    };
+    if external_friction {
         cloth.insert(ClothExternalFriction {
             coefficient: params.friction,
         });
     }
-    if !vbd || vbd_options.self_contact {
+    if self_contact {
         cloth.insert(ClothSelfCollision {
             diameter: 2.0 * params.particle_diameter_scalar / spec.resolution as f32,
-            friction: if vbd { 0.0 } else { params.friction },
+            friction: if solver == ClothSolver::Vbd {
+                0.0
+            } else {
+                params.friction
+            },
             neighbor_capacity: params.max_num_neighbors,
         });
     }
@@ -267,14 +280,21 @@ pub(super) fn spawn_scene(
     Ok(Some((cloth.id(), mesh_id)))
 }
 
-fn collider_pose(collider: &LegacyColliderSpec, id: LegacySceneId, vbd: bool) -> Transform {
+fn collider_pose(
+    collider: &LegacyColliderSpec,
+    id: LegacySceneId,
+    static_colliders: bool,
+) -> Transform {
     if collider.motion == LegacyColliderMotion::SwirlSlot {
         return Transform::from_matrix(collider.transform_at(0.0));
     }
     let mut pose = Transform::from_matrix(collider.initial_transform());
-    if vbd && id == LegacySceneId::Collision && collider.motion == LegacyColliderMotion::SweepZ {
+    if static_colliders
+        && id == LegacySceneId::Collision
+        && collider.motion == LegacyColliderMotion::SweepZ
+    {
         // Freeze the sphere where it can contact the hanging sheet. Its original
-        // z = -1 starting pose leaves a gap until it moves (unsupported by VBD).
+        // z = -1 starting pose leaves a gap until it moves.
         pose.translation.z = -0.5;
     }
     pose
