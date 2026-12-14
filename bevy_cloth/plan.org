@@ -55,6 +55,9 @@
   第 2 批无碰撞挂布及独立梯度检查已在容器软件 Vulkan 上通过；无碰撞基线已确认，进入静态网格法向接触。
   第 3 批将静态网格接触接入 [[file:readme.org::*静态网格法向接触][Velvet GLB 可视化场景]]。先看 Attach 四角挂布落球，再看 Collision 双挂点贴球。
   观察首次接触和随后的穿透、抖动；不以自设轨迹作真值。容器已构建示例，视觉效果待主机检查。
+  独立的 [[file:readme.org::*Headless：单子步达到指定残差的时间][单子步 benchmark]] 已在容器软件 Vulkan 跑通：双三角布片的 10% / 1% 初始力残差，VBD 首次达标为 3 / 5 轮，tinyNeDO 为 8 / 10 轮。
+  新增 =--medium= 与 =--high-res= 两档膜网格。软件 Vulkan 上 24 轮预算内，High Resolution 的 10% 目标 VBD / tinyNeDO 用 4 / 11 轮，1% 目标仅 VBD 达标（11 轮）。
+  下一步在 UHD 770 上用 =-- 24 3 --high-res= 对照；不从软件设备耗时推断核显性能。
 * todo
   物理模拟的有效debug方式
 
