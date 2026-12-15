@@ -136,7 +136,7 @@
   GPU 计时使用独立的 =bevy_cloth::debug::timing::ClothGpuTimings=。用 =set_target(Some(entity))=
   持续测一块布，用 =snapshot()= 读取统计；=set_target(None)= 关闭。整 tick 包含布料求解命令，
   不含碰撞体的顶点变换／BVH refit、网格输出或绘制。VBD 峰值明细按 tick 累计接触候选刷新、
-  顶点块求解和启用时的粒子自碰撞；未计时的预测等操作仍包含在总量里。Colored GS 和 Jacobi
+  顶点块求解和启用时的粒子自碰撞；未计时的预测等操作仍包含在总量里。Colored GS、Jacobi 和 tinyNeDO
   目前仅显示整 tick。与粒子抓取重叠的 tick 不计入统计。GPU 读回不阻塞，繁忙时可能漏测，
   所以平均和峰值仅代表已测样本；计时会增加 GPU 命令，不宜用它代替关掉计时后的性能基准。
   整 tick 需要 encoder 内时间戳，VBD 分项还需要 pass 内时间戳。仅支持基础时间戳时只显示网格输出，
@@ -151,6 +151,15 @@
    子步固定惯性目标、重置网络历史；每轮从同一份位置收集正能量梯度，执行 v3 前向，再更新位置、保存实际位移。
    仅当全布自由行都在 f32 舍入误差量级时抑制位移，以免归一化把静止误差放大；这不是能量下降保证。
    FP32 权重、绑定和管线在初始化时准备，求解迭代不回读 GPU。此例不测大网格收敛或性能。
+** Headless：固定预算连续 tick
+   从 workspace 根目录运行 =cargo run -p bevy_cloth --example cloth-solve-bench -- --realtime=。
+   默认每档预热 5 tick，再计 30 tick；追加 =30 41= 只测每边 41 个顶点。计数范围 1–600。
+   每边顶点数 25 / 33 / 41 / 64 / 128 / 201，每 tick 两个子步，每子步分别迭代 6 / 8 / 4 / 8 / 8 / 8 轮。
+   参照上游 Vulkan 网格：1 m 方布固定上两角，粒子质量 0.28 × 格宽² kg，shear 和 area 均为 30 N/m。
+   使用本项目的 FP32 v3、bend = 0.005 N 和重力，不加风、接触或阻尼。不是上游完整场景或 GLB 轨迹。
+   每档复用同一块布，步长 1/60 s。先核对 adapter 和 Samples；均值、峰值为整 tick GPU 毫秒，不含 Mesh 输出与渲染。
+   异步读回积压时暂停推进，漏测报错，不支持整 tick 计时则显示 unavailable。末帧检查有限值、挂点和自由点运动，不判收敛。
+   对照 GLB 时选择 tinyNeDO v3，打开 GPU Timing。Attach 默认 2×4；High Resolution 默认 10×10，需改为 2×8 后点 Apply 才与此处迭代预算相同。
 ** Headless：单子步达到指定残差的时间
    从 workspace 根目录运行 =cargo run -j 2 -p bevy_cloth --example cloth-solve-bench=；可追加 =-- 24 7= 指定扫描上限和奇数次计时重放（默认 16、5）。
    默认是含弯曲的双三角布片。用 =-- 24 3 --medium= 选择 64×64 分段（4,225 顶点），或 =-- 24 3 --high-res= 选择 200×200 分段（40,401 顶点）。

@@ -23,6 +23,36 @@ pub struct Fixture {
     oracle: Oracle,
 }
 
+/// Vertical square with the same winding as tools/generate_glb.py::cloth.
+pub fn square_grid(resolution: u32, width: f64) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    assert!(
+        (1..65535).contains(&resolution),
+        "grid must fit u32 indices"
+    );
+    let side = resolution + 1;
+    let mut rest = Vec::with_capacity((side * side) as usize);
+    for row in 0..side {
+        for column in 0..side {
+            let u = f64::from(column) / f64::from(resolution);
+            let v = f64::from(row) / f64::from(resolution);
+            rest.push(Vec3::new(
+                (width * (u - 0.5)) as f32,
+                (-width * v) as f32,
+                0.0,
+            ));
+        }
+    }
+    let mut triangles = Vec::with_capacity(2 * (resolution as usize).pow(2));
+    for row in 0..resolution {
+        for column in 0..resolution {
+            let a = row * side + column;
+            let (b, c, d) = (a + side, a + 1, a + side + 1);
+            triangles.extend([[a, b, c], [c, b, d]]);
+        }
+    }
+    (rest, triangles)
+}
+
 impl Fixture {
     pub fn micro() -> Self {
         let rest = potential::REST.to_vec();
@@ -51,28 +81,8 @@ impl Fixture {
     }
 
     pub fn grid(resolution: u32) -> Self {
-        assert!(
-            (1..65535).contains(&resolution),
-            "grid must fit u32 indices"
-        );
+        let (rest, triangles) = square_grid(resolution, 2.0);
         let side = resolution + 1;
-        let mut rest = Vec::with_capacity((side * side) as usize);
-        // Match tools/generate_glb.py::cloth: compute in double, then pack as f32.
-        for row in 0..side {
-            for column in 0..side {
-                let u = f64::from(column) / f64::from(resolution);
-                let v = f64::from(row) / f64::from(resolution);
-                rest.push(Vec3::new((2.0 * (u - 0.5)) as f32, (-2.0 * v) as f32, 0.0));
-            }
-        }
-        let mut triangles = Vec::with_capacity(2 * (resolution as usize).pow(2));
-        for row in 0..resolution {
-            for column in 0..resolution {
-                let a = row * side + column;
-                let (b, c, d) = (a + side, a + 1, a + side + 1);
-                triangles.extend([[a, b, c], [c, b, d]]);
-            }
-        }
 
         // Pull the full top row outward by h/8: a 12.5% extension of the first
         // strip, independent of resolution. All free particles start at rest.

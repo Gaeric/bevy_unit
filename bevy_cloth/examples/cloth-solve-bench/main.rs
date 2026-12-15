@@ -1,9 +1,10 @@
-//! Headless time-to-residual benchmark for one elastic substep, not a trajectory.
+//! Headless single-substep residual scan or fixed-budget continuous GPU ticks.
 
 mod fixture;
 use fixture::Fixture;
 #[path = "../../tests/support/tinynedo_potential.rs"]
 mod potential;
+mod realtime;
 mod runner;
 
 use bevy::{prelude::*, render::renderer::RenderAdapterInfo};
@@ -88,6 +89,9 @@ fn measure(
 fn main() -> Result<(), String> {
     let usage = "usage: cloth-solve-bench [max_iterations: 1..64] [odd_repeats: 1..99] [--medium | --high-res] [--curve]";
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--realtime") {
+        return realtime::run(&args[1..]);
+    }
     let show_curve = args.iter().any(|s| s == "--curve");
     let medium = args.iter().any(|s| s == "--medium");
     let high_res = args.iter().any(|s| s == "--high-res");
@@ -99,7 +103,10 @@ fn main() -> Result<(), String> {
         .filter(|s| !matches!(s.as_str(), "--curve" | "--medium" | "--high-res"));
     let limit = args.next().unwrap_or_else(|| "16".into());
     if limit == "--help" || limit == "-h" {
-        println!("{usage}\nDefaults: 16 iterations, 5 timed replays per target.");
+        println!(
+            "{usage}\nDefaults: 16 iterations, 5 timed replays per target.\n{}",
+            realtime::USAGE
+        );
         return Ok(());
     }
     let limit: u32 = limit.parse().map_err(|_| usage)?;
@@ -116,7 +123,7 @@ fn main() -> Result<(), String> {
         return Err(usage.into());
     }
 
-    let mut app = runner::app();
+    let mut app = runner::app(potential::DT);
     let adapter = app.world().resource::<RenderAdapterInfo>();
     println!(
         "adapter={} backend={:?} driver={} {}; max_iterations={limit} repeats={repeats}",

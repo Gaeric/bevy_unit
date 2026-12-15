@@ -1,4 +1,4 @@
-//! Run one isolated production solve and read its output from the GPU mesh.
+//! Headless production solver setup for isolated solves and continuous ticks.
 
 use bevy::{
     app::PluginsState,
@@ -28,14 +28,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{fixture::Fixture, potential::DT};
+use super::fixture::Fixture;
 
 #[path = "readback.rs"]
 mod readback;
 
-const TIMEOUT: Duration = Duration::from_secs(60);
+pub fn positions(app: &App, mesh: &Handle<Mesh>, count: usize) -> Vec<Vec3> {
+    readback::positions(app, mesh, count).expect("missing solved output mesh")
+}
 
-pub fn app() -> App {
+pub(super) const TIMEOUT: Duration = Duration::from_secs(60);
+
+pub fn app(dt: f64) -> App {
     let mut app = App::new();
     // Functionality enables the adapter's supported features, including optional
     // timestamps. Forcing timestamp feature bits would reject unsupported devices.
@@ -67,7 +71,7 @@ pub fn app() -> App {
     .insert_resource(TimeUpdateStrategy::FixedTimesteps(0));
     app.world_mut()
         .resource_mut::<Time<Fixed>>()
-        .set_timestep(Duration::from_secs_f64(DT));
+        .set_timestep(Duration::from_secs_f64(dt));
     app.world_mut()
         .resource_mut::<ClothGpuTimings>()
         .set_stage_detail(false);
@@ -86,15 +90,10 @@ pub fn app() -> App {
     app
 }
 
-fn spawn_case(
-    world: &mut World,
-    fixture: &Fixture,
-    solver: ClothSolver,
-    iterations: u32,
-) -> (Entity, Handle<Mesh>) {
-    let positions: Vec<_> = fixture.rest.iter().map(|p| p.to_array()).collect();
+pub fn add_mesh(world: &mut World, rest: &[Vec3], triangles: &[[u32; 3]]) -> Handle<Mesh> {
+    let positions: Vec<_> = rest.iter().map(|p| p.to_array()).collect();
     let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
-    let indices = fixture.triangles.iter().flatten().copied().collect();
+    let indices = triangles.iter().flatten().copied().collect();
     let mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -102,7 +101,16 @@ fn spawn_case(
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_indices(Indices::U32(indices));
-    let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
+    world.resource_mut::<Assets<Mesh>>().add(mesh)
+}
+
+fn spawn_case(
+    world: &mut World,
+    fixture: &Fixture,
+    solver: ClothSolver,
+    iterations: u32,
+) -> (Entity, Handle<Mesh>) {
+    let mesh = add_mesh(world, &fixture.rest, &fixture.triangles);
     let entity = world
         .spawn((
             Mesh3d(mesh.clone()),
@@ -265,7 +273,7 @@ pub fn solve(
         "expected one fixed tick"
     );
 
-    let points = readback::positions(app, &mesh, pinned.len()).expect("missing solved output mesh");
+    let points = positions(app, &mesh, pinned.len());
     let mut free_particle_moved = false;
     for (i, &point) in points.iter().enumerate() {
         assert!(

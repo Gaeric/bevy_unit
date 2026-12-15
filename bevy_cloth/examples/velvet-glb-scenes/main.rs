@@ -229,7 +229,7 @@ fn rebuild_scene(
         demo.budget,
     )? {
         demo.rebuild = false;
-        if demo.timing_enabled && demo.solver != ClothSolver::TinyNedoV3 {
+        if demo.timing_enabled {
             timings.set_target(Some(cloth));
         }
         commands.insert_resource(SceneReady {

@@ -498,7 +498,6 @@ fn apply_timing_action(
         return;
     };
     match action {
-        TimingAction::Toggle if demo.solver == ClothSolver::TinyNedoV3 => return,
         TimingAction::Toggle => {
             demo.timing_enabled = !demo.timing_enabled;
             if demo.timing_enabled && !demo.rebuild {
@@ -520,10 +519,7 @@ pub(super) fn update_timings(
     mut buttons: Query<(&TimingAction, &Hovered, &mut BackgroundColor)>,
 ) {
     let (text, node) = &mut *readout;
-    let can_time = demo.solver != ClothSolver::TinyNedoV3;
-    let (label, display, value) = if !can_time {
-        ("GPU timing: unavailable", Display::None, String::new())
-    } else if demo.timing_enabled {
+    let (label, display, value) = if demo.timing_enabled {
         (TIMING_ON, Display::Flex, timing_text(&timings.snapshot()))
     } else {
         (TIMING_OFF, Display::None, String::new())
@@ -536,7 +532,7 @@ pub(super) fn update_timings(
     }
     text.set_if_neq(Text::new(value));
     for (action, hovered, mut background) in &mut buttons {
-        let selected = can_time && matches!(action, TimingAction::Toggle) && demo.timing_enabled;
+        let selected = matches!(action, TimingAction::Toggle) && demo.timing_enabled;
         background.set_if_neq(button_color(selected, hovered.get()));
     }
 }
