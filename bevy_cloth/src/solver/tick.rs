@@ -23,7 +23,7 @@ use crate::{
     components::{ClothStepSettings, CollisionGroup, VbdStaticCollider},
     debug::{
         RenderCapture,
-        timing::{RenderTimings, TickTiming, TimingStage},
+        timing::{RenderTimings, TickProfile, TickTiming, TimingStage},
         xpbd::{ContactSource, Recorder},
     },
     prepare::{ColoredGsSchedule, ConstraintColorRange, ConstraintSchedule, PreparedCloth},
@@ -179,7 +179,7 @@ struct VbdContactRefresh<'a> {
 }
 
 // Keep the dispatch sequence the same with or without instrumentation.
-fn record_timed<'pass>(
+pub(super) fn record_timed<'pass>(
     timing: Option<&mut TickTiming>,
     pass: &mut ComputePass<'pass>,
     stage: TimingStage,
@@ -352,7 +352,7 @@ pub(crate) fn simulate_cloths(
                         *cursor + 1,
                         settings.substeps,
                         settings.iterations,
-                        false,
+                        TickProfile::TinyNedo,
                         context.render_device(),
                     )
                 });
@@ -367,26 +367,37 @@ pub(crate) fn simulate_cloths(
                                 label: Some("tinyNeDO substep"),
                                 timestamp_writes: None,
                             });
-                    neural.predict(&mut pass);
-                    if substep == 0
-                        && let Some((pins, pipeline)) = attachments.zip(apply_attachments)
-                    {
-                        pins.record_in_pass(&mut pass, pipeline);
-                    }
-                    neural.solve(&mut pass, settings.iterations);
+                    record_timed(sample.as_mut(), &mut pass, TimingStage::Predict, |pass| {
+                        neural.predict(pass);
+                        if substep == 0
+                            && let Some((pins, pipeline)) = attachments.zip(apply_attachments)
+                        {
+                            pins.record_in_pass(pass, pipeline);
+                        }
+                    });
+                    neural.solve(&mut pass, settings.iterations, sample.as_mut());
                     // Projection is separate from the learned update. Its displacement
                     // must enter the velocity used to predict the next substep.
                     if !static_meshes.is_empty()
                         && let Some(pipeline) = normal_contact
                     {
-                        pass.set_pipeline(pipeline);
-                        pass.set_bind_group(0, &contact_bind_group.0, &[]);
-                        for &mesh in &static_meshes {
-                            pass.set_bind_group(1, mesh, &[]);
-                            pass.dispatch_workgroups(particle_workgroups, 1, 1);
-                        }
+                        record_timed(
+                            sample.as_mut(),
+                            &mut pass,
+                            TimingStage::StaticContact,
+                            |pass| {
+                                pass.set_pipeline(pipeline);
+                                pass.set_bind_group(0, &contact_bind_group.0, &[]);
+                                for &mesh in &static_meshes {
+                                    pass.set_bind_group(1, mesh, &[]);
+                                    pass.dispatch_workgroups(particle_workgroups, 1, 1);
+                                }
+                            },
+                        );
                     }
-                    neural.reconstruct_velocity(&mut pass);
+                    record_timed(sample.as_mut(), &mut pass, TimingStage::Velocity, |pass| {
+                        neural.reconstruct_velocity(pass);
+                    });
                 }
                 if let (Some(timings), Some(sample)) = (timings.as_deref_mut(), sample) {
                     timings.finish_tick(sample, context.command_encoder());
@@ -590,7 +601,11 @@ pub(crate) fn simulate_cloths(
                     tick_cursor + 1,
                     settings.substeps,
                     settings.iterations,
-                    stabilize.is_none(),
+                    if stabilize.is_none() {
+                        TickProfile::Vbd
+                    } else {
+                        TickProfile::Totals
+                    },
                     context.render_device(),
                 )
             });

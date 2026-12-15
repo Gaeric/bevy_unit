@@ -229,6 +229,8 @@ fn rebuild_scene(
         demo.budget,
     )? {
         demo.rebuild = false;
+        // Keep tinyNeDO's GLB numbers comparable to the totals-only baseline.
+        timings.set_stage_detail(demo.solver == ClothSolver::Vbd);
         if demo.timing_enabled {
             timings.set_target(Some(cloth));
         }

@@ -27,7 +27,7 @@ fn forward(device: &Device, queue: &wgpu::Queue, net: &NeuralNetwork) -> Vec<f32
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
-    net.record(&mut encoder.begin_compute_pass(&Default::default()));
+    net.record(&mut encoder.begin_compute_pass(&Default::default()), None);
     encoder.copy_buffer_to_buffer(&net.update, 0, &result, 0, bytes);
     encoder.copy_buffer_to_buffer(&net.log_scale, 0, &result, bytes, 32);
     queue.submit([encoder.finish()]);
@@ -108,7 +108,7 @@ fn neural_forward_parity_and_reuse() {
     // Use the identical fixture and recorder, removing only the super level.
     let full_len = net.stages.len();
     net.stages
-        .retain(|stage| !stage.entry.starts_with("super_"));
+        .retain(|stage| !stage.timing.label().starts_with("super_"));
     assert_eq!(full_len - net.stages.len(), 5);
     let disabled = forward(&device, &queue, &net);
     assert!(

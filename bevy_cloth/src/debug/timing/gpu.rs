@@ -22,6 +22,13 @@ use super::{
     CaptureStamp, ClothGpuTimings, PeakTick, Session, StageTime, TimingStage, TimingStatus, lock,
 };
 
+#[derive(Clone, Copy)]
+pub(crate) enum TickProfile {
+    Totals,
+    Vbd,
+    TinyNedo,
+}
+
 #[cfg(test)]
 #[path = "gpu_tests.rs"]
 mod tests;
@@ -80,13 +87,18 @@ impl Capabilities {
         }
     }
 
-    fn tick_queries(self, substeps: u32, iterations: u32, vbd: bool) -> u32 {
-        if !self.detail || !vbd {
+    fn tick_queries(self, substeps: u32, iterations: u32, profile: TickProfile) -> u32 {
+        if !self.detail {
             return BOUNDARY_QUERIES;
         }
-        // Two timestamps per stage: one solve per sweep, plus one external
-        // contact refresh and one self-contact projection per substep at most.
-        let queries_per_substep = iterations.saturating_add(2).saturating_mul(2);
+        let sections = match profile {
+            TickProfile::Totals => return BOUNDARY_QUERIES,
+            // One solve per sweep, plus refresh and self-contact per substep.
+            TickProfile::Vbd => iterations.saturating_add(2),
+            // Gradient + 13 forward stages + apply; predict, contact and velocity.
+            TickProfile::TinyNedo => iterations.saturating_mul(15).saturating_add(3),
+        };
+        let queries_per_substep = sections.saturating_mul(2);
         let queries = BOUNDARY_QUERIES.saturating_add(substeps.saturating_mul(queries_per_substep));
         if queries > self.capacity {
             BOUNDARY_QUERIES
@@ -152,14 +164,16 @@ impl RenderTimings {
         tick: u64,
         substeps: u32,
         iterations: u32,
-        vbd: bool,
+        profile: TickProfile,
         device: &RenderDevice,
     ) -> Option<TickTiming> {
         let target = self.target.as_ref()?;
         if target.entity != entity || !target.capabilities.totals {
             return None;
         }
-        let count = target.capabilities.tick_queries(substeps, iterations, vbd);
+        let count = target
+            .capabilities
+            .tick_queries(substeps, iterations, profile);
         let detailed = count > BOUNDARY_QUERIES;
         let mut session = lock(&target.shared);
         if session.id != target.session {

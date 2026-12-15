@@ -136,10 +136,10 @@
   GPU 计时使用独立的 =bevy_cloth::debug::timing::ClothGpuTimings=。用 =set_target(Some(entity))=
   持续测一块布，用 =snapshot()= 读取统计；=set_target(None)= 关闭。整 tick 包含布料求解命令，
   不含碰撞体的顶点变换／BVH refit、网格输出或绘制。VBD 峰值明细按 tick 累计接触候选刷新、
-  顶点块求解和启用时的粒子自碰撞；未计时的预测等操作仍包含在总量里。Colored GS、Jacobi 和 tinyNeDO
-  目前仅显示整 tick。与粒子抓取重叠的 tick 不计入统计。GPU 读回不阻塞，繁忙时可能漏测，
+  顶点块求解和启用时的粒子自碰撞；未计时的预测等操作仍包含在总量里。GLB 面板对 Colored GS、Jacobi 和 tinyNeDO
+  仅显示整 tick，tinyNeDO 分项见下方无窗口测试。与粒子抓取重叠的 tick 不计入统计。GPU 读回不阻塞，繁忙时可能漏测，
   所以平均和峰值仅代表已测样本；计时会增加 GPU 命令，不宜用它代替关掉计时后的性能基准。
-  整 tick 需要 encoder 内时间戳，VBD 分项还需要 pass 内时间戳。仅支持基础时间戳时只显示网格输出，
+  整 tick 需要 encoder 内时间戳，VBD 和 tinyNeDO 分项还需要 pass 内时间戳。仅支持基础时间戳时只显示网格输出，
   不改求解调度，也不改用 CPU 计时填补。
 * tinyNeDO v3（实验）
 ** 接入与限制
@@ -157,6 +157,10 @@
    每档复用同一块布，步长 1/60 s。先核对 adapter 和 Samples；均值、峰值为整 tick GPU 毫秒，不含 Mesh 输出与渲染。
    异步读回积压时暂停推进，漏测报错，不支持整 tick 计时则显示 unavailable。末帧检查有限值、挂点和自由点运动，不判收敛。
    对照 GLB 时选择 tinyNeDO v3，打开 GPU Timing。Attach 默认 2×4；High Resolution 默认 10×10，需改为 2×8 后点 Apply 才与此处迭代预算相同。
+   分项诊断：用 =--realtime 30 33 --stages= 测 1,089 顶点，再换 64 测 4,096 顶点。保留首行 adapter/type；Cpu 是软件设备。
+   在无接触 2×8 下，预测和速度各 2 次/tick，梯度、13 个网络阶段及更新各 16 次/tick。按所有样本累计，
+   =ms/tick= 为阶段平均每 tick 总时间，=us/call= 为平均单次时间，百分比分母是同次打点的整 tick 均值。
+   分项会干扰执行，不能用分项之和代替不带 =--stages= 的基线。无 pass 内时间戳或容量不足只报整 tick。
 ** 静态网格法向接触
    给静止的 =Mesh3d= 实体加 =VbdStaticCollider=（自动添加 =MeshCollider=），并与布料使用相同的 =CollisionGroup=，默认组为 0。
    不给 tinyNeDO 布料加 =ClothVbdContact=：这里不是刚度惩罚项。每个子步在最后一轮网络更新后，依次对已就绪的静态碰撞体做 BVH 法向投影，

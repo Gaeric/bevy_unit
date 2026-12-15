@@ -2,6 +2,7 @@
 
 use wgpu::{Buffer, BufferUsages, Device, ShaderModule, util::DeviceExt};
 
+use super::{TickTiming, TimingStage, record_timed};
 use crate::prepare::TinyNedoGraph;
 
 #[path = "network_limits.rs"]
@@ -16,8 +17,7 @@ const SUPER_SHADER: &str = include_str!("vendor/tiny_nedo_v3_super.wgsl");
 /// Entry-point-specific auto layouts preserve the pinned shaders' sparse binding numbers.
 #[derive(Debug)]
 struct Stage {
-    #[cfg(test)]
-    entry: &'static str,
+    timing: TimingStage,
     pipeline: wgpu::ComputePipeline,
     groups: Vec<wgpu::BindGroup>,
     workgroups: u32,
@@ -27,10 +27,11 @@ impl Stage {
     fn new(
         device: &Device,
         module: &ShaderModule,
-        entry: &'static str,
+        timing: TimingStage,
         workgroups: u32,
         bindings: &[&[(u32, &Buffer)]],
     ) -> Self {
+        let entry = timing.label();
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(entry),
             layout: None,
@@ -55,8 +56,7 @@ impl Stage {
             }));
         }
         Self {
-            #[cfg(test)]
-            entry,
+            timing,
             pipeline,
             groups,
             workgroups,
@@ -168,7 +168,7 @@ impl NeuralNetwork {
             // reduce clears pool (32 lanes even for N=1) and every C*32 entry
             // in strides of wg_v*64. Do not derive num_reduce_parts from C.
             fine(
-                "nedo_reduce",
+                TimingStage::Reduce,
                 wg_v,
                 &[
                     &[(0, &params)],
@@ -177,7 +177,7 @@ impl NeuralNetwork {
                 ],
             ),
             fine(
-                "nedo_encode",
+                TimingStage::Encode,
                 wg_v,
                 &[
                     &[(0, &params), (1, &weights)],
@@ -191,7 +191,7 @@ impl NeuralNetwork {
                 ],
             ),
             fine(
-                "nedo_restrict",
+                TimingStage::Restrict,
                 wg_v,
                 &[
                     &[(0, &params), (4, &cluster_id)],
@@ -200,7 +200,7 @@ impl NeuralNetwork {
                 ],
             ),
             fine(
-                "nedo_coarse1",
+                TimingStage::Coarse1,
                 wg_c,
                 &[
                     &[
@@ -215,12 +215,12 @@ impl NeuralNetwork {
                 ],
             ),
             upper(
-                "super_clear",
+                TimingStage::SuperClear,
                 (supers * WIDTH).div_ceil(WORKGROUP),
                 &[&[(0, &super_params)], &[(1, &super_acc)]],
             ),
             upper(
-                "super_restrict",
+                TimingStage::SuperRestrict,
                 wg_c,
                 &[
                     &[(0, &super_params), (2, &super_id)],
@@ -228,7 +228,7 @@ impl NeuralNetwork {
                 ],
             ),
             upper(
-                "super_hop1",
+                TimingStage::SuperHop1,
                 wg_s,
                 &[
                     &[
@@ -242,7 +242,7 @@ impl NeuralNetwork {
                 ],
             ),
             upper(
-                "super_hop2",
+                TimingStage::SuperHop2,
                 wg_s,
                 &[
                     &[
@@ -255,7 +255,7 @@ impl NeuralNetwork {
                 ],
             ),
             upper(
-                "super_prolong",
+                TimingStage::SuperProlong,
                 wg_c,
                 &[
                     &[(0, &super_params), (2, &super_id)],
@@ -263,7 +263,7 @@ impl NeuralNetwork {
                 ],
             ),
             fine(
-                "nedo_coarse2",
+                TimingStage::Coarse2,
                 wg_c,
                 &[
                     &[
@@ -277,7 +277,7 @@ impl NeuralNetwork {
                 ],
             ),
             fine(
-                "nedo_prolong",
+                TimingStage::Prolong,
                 wg_v,
                 &[
                     &[(0, &params), (4, &cluster_id)],
@@ -286,7 +286,7 @@ impl NeuralNetwork {
                 ],
             ),
             fine(
-                "nedo_update",
+                TimingStage::Update,
                 wg_v,
                 &[
                     &[(0, &params), (1, &weights), (2, &rows), (3, &neighbors)],
@@ -295,7 +295,7 @@ impl NeuralNetwork {
                 ],
             ),
             fine(
-                "nedo_finish",
+                TimingStage::Finish,
                 wg_v,
                 &[
                     &[(0, &params), (1, &weights)],
@@ -314,13 +314,19 @@ impl NeuralNetwork {
         })
     }
 
-    pub(crate) fn record(&self, pass: &mut wgpu::ComputePass<'_>) {
+    pub(crate) fn record(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        mut timing: Option<&mut TickTiming>,
+    ) {
         for stage in &self.stages {
-            pass.set_pipeline(&stage.pipeline);
-            for (index, group) in stage.groups.iter().enumerate() {
-                pass.set_bind_group(index as u32, group, &[]);
-            }
-            pass.dispatch_workgroups(stage.workgroups, 1, 1);
+            record_timed(timing.as_deref_mut(), pass, stage.timing, |pass| {
+                pass.set_pipeline(&stage.pipeline);
+                for (index, group) in stage.groups.iter().enumerate() {
+                    pass.set_bind_group(index as u32, group, &[]);
+                }
+                pass.dispatch_workgroups(stage.workgroups, 1, 1);
+            });
         }
     }
 }

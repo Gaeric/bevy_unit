@@ -10,13 +10,14 @@ use wgpu::{Buffer, BufferUsages, ComputePass, Device, util::DeviceExt};
 
 use crate::{
     components::ClothVbdMaterial,
+    debug::timing::{TickTiming, TimingStage},
     prepare::{
         TinyNedoGraph,
         vbd::{VbdIncident, VbdRestData},
     },
 };
 
-use super::{gpu::ClothBuffers, layout::Particle};
+use super::{gpu::ClothBuffers, layout::Particle, tick::record_timed};
 use network::NeuralNetwork;
 
 // These are the storage records read by physics.wgsl. No VBD color schedule is uploaded.
@@ -305,11 +306,20 @@ impl NeuralCloth {
     }
 
     // The caller applies moving pins between prediction and the first gradient.
-    pub(crate) fn solve(&self, pass: &mut ComputePass<'_>, iterations: u32) {
+    pub(crate) fn solve(
+        &self,
+        pass: &mut ComputePass<'_>,
+        iterations: u32,
+        mut timing: Option<&mut TickTiming>,
+    ) {
         for _ in 0..iterations {
-            self.record_gradient(pass);
-            self.network.record(pass);
-            self.apply.record(pass, self.workgroups);
+            record_timed(timing.as_deref_mut(), pass, TimingStage::Gradient, |pass| {
+                self.record_gradient(pass);
+            });
+            self.network.record(pass, timing.as_deref_mut());
+            record_timed(timing.as_deref_mut(), pass, TimingStage::Apply, |pass| {
+                self.apply.record(pass, self.workgroups);
+            });
         }
     }
 

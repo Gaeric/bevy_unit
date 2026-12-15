@@ -43,6 +43,14 @@ fn reset_rejects_peaks_captured_before_reset_but_keeps_their_mean() {
     assert_eq!(snapshot.samples, 3);
     assert_eq!(snapshot.mean_tick_ms, Some(3.0));
     assert_eq!(snapshot.peak, Some(sample(3, 1.0)));
+    assert_eq!(
+        snapshot.stage_totals,
+        [StageTotal {
+            stage: TimingStage::VbdVertexSolve,
+            calls: 6,
+            milliseconds: 4.5,
+        }]
+    );
 }
 
 #[test]

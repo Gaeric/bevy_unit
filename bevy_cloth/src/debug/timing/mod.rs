@@ -5,7 +5,7 @@ mod gpu;
 use bevy::prelude::*;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-pub(crate) use gpu::{OutputTiming, RenderTimings, TickTiming};
+pub(crate) use gpu::{OutputTiming, RenderTimings, TickProfile, TickTiming};
 
 /// Main-world control and statistics for the GPU timing session installed by `ClothDebugPlugin`.
 #[derive(Resource)]
@@ -39,7 +39,7 @@ impl ClothGpuTimings {
         self.target
     }
 
-    /// Enable VBD stage timestamps when supported (default: true). Disable for whole-tick
+    /// Enable VBD and tinyNeDO stage timestamps when supported (default: true). Disable for whole-tick
     /// comparisons. Changing this setting starts a fresh session for the selected cloth.
     pub fn set_stage_detail(&mut self, enabled: bool) {
         if self.stage_detail == enabled {
@@ -85,6 +85,8 @@ pub struct TimingSnapshot {
     /// Attempted tick samples lost to backpressure or unusable readbacks (not missed output frames).
     pub skipped: u64,
     pub mean_tick_ms: Option<f64>,
+    /// Accumulated over all sampled ticks, independent of peak resets.
+    pub stage_totals: Vec<StageTotal>,
     pub peak: Option<PeakTick>,
     /// Most recent sampled render frame's mesh output, never included in the tick totals.
     pub output_ms: Option<f64>,
@@ -104,18 +106,61 @@ pub struct StageTime {
     pub calls: u32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct StageTotal {
+    pub stage: TimingStage,
+    pub milliseconds: f64,
+    pub calls: u64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TimingStage {
     VbdContactRefresh,
     VbdVertexSolve,
     ParticleSelfContact,
+    Predict,
+    Gradient,
+    Reduce,
+    Encode,
+    Restrict,
+    Coarse1,
+    SuperClear,
+    SuperRestrict,
+    SuperHop1,
+    SuperHop2,
+    SuperProlong,
+    Coarse2,
+    Prolong,
+    Update,
+    Finish,
+    Apply,
+    StaticContact,
+    Velocity,
 }
 
 impl TimingStage {
-    const ALL: [Self; 3] = [
+    const ALL: [Self; 21] = [
         Self::VbdContactRefresh,
         Self::VbdVertexSolve,
         Self::ParticleSelfContact,
+        Self::Predict,
+        Self::Gradient,
+        Self::Reduce,
+        Self::Encode,
+        Self::Restrict,
+        Self::Coarse1,
+        Self::SuperClear,
+        Self::SuperRestrict,
+        Self::SuperHop1,
+        Self::SuperHop2,
+        Self::SuperProlong,
+        Self::Coarse2,
+        Self::Prolong,
+        Self::Update,
+        Self::Finish,
+        Self::Apply,
+        Self::StaticContact,
+        Self::Velocity,
     ];
 
     pub fn label(self) -> &'static str {
@@ -123,6 +168,24 @@ impl TimingStage {
             Self::VbdContactRefresh => "VBD contact refresh",
             Self::VbdVertexSolve => "VBD vertex solve",
             Self::ParticleSelfContact => "Particle self-contact",
+            Self::Predict => "predict + pins",
+            Self::Gradient => "clear + gradient",
+            Self::Reduce => "nedo_reduce",
+            Self::Encode => "nedo_encode",
+            Self::Restrict => "nedo_restrict",
+            Self::Coarse1 => "nedo_coarse1",
+            Self::SuperClear => "super_clear",
+            Self::SuperRestrict => "super_restrict",
+            Self::SuperHop1 => "super_hop1",
+            Self::SuperHop2 => "super_hop2",
+            Self::SuperProlong => "super_prolong",
+            Self::Coarse2 => "nedo_coarse2",
+            Self::Prolong => "nedo_prolong",
+            Self::Update => "nedo_update",
+            Self::Finish => "nedo_finish",
+            Self::Apply => "apply + accept",
+            Self::StaticContact => "static contact",
+            Self::Velocity => "velocity",
         }
     }
 }
@@ -181,6 +244,20 @@ impl Session {
             .mean_tick_ms
             .get_or_insert(sample.milliseconds);
         *mean += (sample.milliseconds - *mean) / self.snapshot.samples as f64;
+
+        for stage in &sample.stages {
+            let totals = &mut self.snapshot.stage_totals;
+            if let Some(total) = totals.iter_mut().find(|t| t.stage == stage.stage) {
+                total.calls += u64::from(stage.calls);
+                total.milliseconds += stage.milliseconds;
+            } else {
+                totals.push(StageTotal {
+                    stage: stage.stage,
+                    milliseconds: stage.milliseconds,
+                    calls: u64::from(stage.calls),
+                });
+            }
+        }
 
         if stamp.peak_generation == self.peak_generation
             && self.snapshot.peak.as_ref().is_none_or(|peak| {

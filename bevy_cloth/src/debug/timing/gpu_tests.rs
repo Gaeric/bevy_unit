@@ -10,7 +10,8 @@ fn features_gate_each_timing_mode() {
     assert!(output.output && !output.totals && !output.detail);
     let totals = mode(F::TIMESTAMP_QUERY | F::TIMESTAMP_QUERY_INSIDE_ENCODERS);
     assert!(totals.output && totals.totals && !totals.detail);
-    assert_eq!(totals.tick_queries(2, 3, true), 2);
+    assert_eq!(totals.tick_queries(2, 3, TickProfile::Vbd), 2);
+    assert_eq!(totals.tick_queries(2, 8, TickProfile::TinyNedo), 2);
     assert!(!Capabilities::new(F::TIMESTAMP_QUERY, 8, 1.0).output);
 }
 
@@ -20,13 +21,17 @@ fn detailed_queries_use_conservative_bound_and_fall_back_to_totals() {
         | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
         | Features::TIMESTAMP_QUERY_INSIDE_PASSES;
     let limited = Capabilities::new(features, 22 * u64::from(QUERY_SIZE), 1.0);
-    assert_eq!(limited.tick_queries(2, 3, true), 22);
-    assert_eq!(limited.tick_queries(2, 3, false), 2);
-    assert_eq!(limited.tick_queries(2, 4, true), 2);
-    assert_eq!(limited.tick_queries(u32::MAX, u32::MAX, true), 2);
+    use TickProfile::*;
+    assert_eq!(limited.tick_queries(2, 3, Vbd), 22);
+    assert_eq!(limited.tick_queries(2, 3, Totals), 2);
+    assert_eq!(limited.tick_queries(2, 4, Vbd), 2);
+    assert_eq!(limited.tick_queries(u32::MAX, u32::MAX, Vbd), 2);
+    assert_eq!(limited.tick_queries(2, 8, TinyNedo), 2);
     let standard = Capabilities::new(features, u64::MAX, 1.0);
     assert_eq!(standard.capacity, QUERY_SET_MAX_QUERIES);
-    assert_eq!(standard.tick_queries(1, QUERY_SET_MAX_QUERIES, true), 2);
+    assert_eq!(standard.tick_queries(1, QUERY_SET_MAX_QUERIES, Vbd), 2);
+    assert_eq!(standard.tick_queries(2, 8, TinyNedo), 494);
+    assert_eq!(standard.tick_queries(u32::MAX, u32::MAX, TinyNedo), 2);
 }
 
 #[test]
