@@ -228,16 +228,14 @@ impl NeuralCloth {
         let hinges = storage_array(device, "tinyNeDO hinges", &hinges);
         let activity = storage_array(device, "tinyNeDO cloth gradient above roundoff", &[0u32]);
 
+        // Optimizer history belongs to the cloth, not the substep.
         let predict = stage(
-            "predict_and_reset",
+            "predict",
             &[
                 (0, &cloth.step_params),
                 (1, &cloth.particles),
                 (2, &cloth.previous_positions),
                 (3, &cloth.velocities),
-                (10, &network.last_grad),
-                (11, &network.last_update),
-                (12, &network.log_scale),
             ],
         );
         let clear_activity = stage("clear_activity", &[(14, &activity)]);

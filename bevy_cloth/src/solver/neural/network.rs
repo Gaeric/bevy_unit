@@ -66,7 +66,7 @@ impl Stage {
 
 /// All external vector buffers are packed vec4<f32>; grad.w is the pin flag.
 /// A forward reads log_scale[0] and writes log_scale[1]. The caller owns history
-/// promotion, resetting scale and suppressing updates at an exact rest state.
+/// promotion across iterations and substeps, and suppresses updates at rest.
 #[derive(Debug)]
 pub(crate) struct NeuralNetwork {
     pub(crate) grad: Buffer,

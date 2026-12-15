@@ -44,7 +44,7 @@ struct Material {
 @group(0) @binding(14) var<storage, read_write> needs_update: atomic<u32>;
 
 @compute @workgroup_size(64)
-fn predict_and_reset(@builtin(global_invocation_id) id: vec3<u32>) {
+fn predict(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= step.particle_count { return; }
     let particle = particles[i];
@@ -56,14 +56,6 @@ fn predict_and_reset(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     substep_positions[i] = vec4<f32>(particle.position, 0.0);
     substep_positions[step.particle_count + i] = vec4<f32>(y, 0.0);
-    last_grad[i] = vec4<f32>(0.0);
-    last_update[i] = vec4<f32>(0.0);
-    if i == 0u {
-        // v3 manifest: initial_scale = 1e-4. Start a new optimizer per substep.
-        let initial = vec4<f32>(vec3<f32>(log(1e-4)), 0.0);
-        log_scale[0] = initial;
-        log_scale[1] = initial;
-    }
 }
 
 @compute @workgroup_size(1)

@@ -80,17 +80,15 @@ fn prepare_cloth() -> (PreparedCloth, StepParams) {
         .expect("prepared neural fixture")
 }
 
-fn gather_once(device: &wgpu::Device, queue: &wgpu::Queue, cloth: &NeuralCloth) -> Vec<[f32; 4]> {
-    let gradient = cloth.gradient_buffer();
+fn read_rows(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer) -> Vec<[f32; 4]> {
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("tinyNeDO test: gathered gradient"),
-        size: gradient.size(),
+        label: Some("tinyNeDO test: readback"),
+        size: buffer.size(),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
-    cloth.record_gradient(&mut encoder.begin_compute_pass(&Default::default()));
-    encoder.copy_buffer_to_buffer(gradient, 0, &staging, 0, gradient.size());
+    encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, buffer.size());
     queue.submit([encoder.finish()]);
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -122,6 +120,26 @@ fn neural_gradient_matches_finite_difference() {
     assert_eq!((rest.membranes.len(), rest.hinges.len()), (2, 1));
     let neural = NeuralCloth::new(&render_device, &buffers, rest, *material, graph).unwrap();
 
+    // Prediction must not overwrite any of the optimizer state from the prior step.
+    let history = [
+        &neural.network.last_grad,
+        &neural.network.last_update,
+        &neural.network.log_scale,
+    ];
+    for buffer in history {
+        let data = vec![0.125_f32; buffer.size() as usize / 4];
+        queue.write_buffer(buffer, 0, bytemuck::cast_slice(&data));
+    }
+    let mut encoder = render_device
+        .wgpu_device()
+        .create_command_encoder(&Default::default());
+    neural.predict(&mut encoder.begin_compute_pass(&Default::default()));
+    queue.submit([encoder.finish()]);
+    for buffer in history {
+        let rows = read_rows(render_device.wgpu_device(), &queue, buffer);
+        assert!(rows.iter().all(|row| *row == [0.125; 4]));
+    }
+
     // Stretch and fold the square at both free vertices, leaving both pins fixed.
     let x = [
         REST[0],
@@ -149,7 +167,11 @@ fn neural_gradient_matches_finite_difference() {
         bytemuck::cast_slice(&targets),
     );
 
-    let rows = gather_once(render_device.wgpu_device(), &queue, &neural);
+    let device = render_device.wgpu_device();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    neural.record_gradient(&mut encoder.begin_compute_pass(&Default::default()));
+    queue.submit([encoder.finish()]);
+    let rows = read_rows(device, &queue, neural.gradient_buffer());
     assert_eq!(rows.len(), x.len());
     assert_eq!(rows[..2], [[0.0, 0.0, 0.0, 1.0]; 2], "fixed rows");
     let expected = potential::gradient(x, GRAVITY);
