@@ -18,7 +18,6 @@ use crate::{
 };
 
 #[path = "../../../tests/support/tinynedo_potential.rs"]
-#[allow(dead_code, reason = "the RMS helper is only used by the example")]
 mod potential;
 use potential::{AREA, BEND, DT, MASS, REST, SHEAR, TRIANGLES};
 

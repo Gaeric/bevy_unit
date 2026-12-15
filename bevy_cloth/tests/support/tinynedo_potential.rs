@@ -66,9 +66,3 @@ pub fn gradient(x: [Vec3; 4], gravity: Vec3) -> [DVec3; 2] {
         g
     })
 }
-
-/// RMS of the Euclidean force norm per free particle (not RMS per coordinate).
-pub fn residual(x: [Vec3; 4], gravity: Vec3) -> f64 {
-    let [a, b] = gradient(x, gravity);
-    (0.5 * (a.length_squared() + b.length_squared())).sqrt()
-}

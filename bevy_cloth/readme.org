@@ -142,15 +142,12 @@
   整 tick 需要 encoder 内时间戳，VBD 分项还需要 pass 内时间戳。仅支持基础时间戳时只显示网格输出，
   不改求解调度，也不改用 CPU 计时填补。
 * tinyNeDO v3（实验）
-** 无碰撞挂布验收
-   =cargo run -j 2 -p bevy_cloth --example tinynedo_verify= 走实际求解器和 Mesh 写回，不需要窗口或训练。
-   检查挂点不动、无重力不漂移、重力下垂，以及同一扰动下 10 轮残差低于 1 轮。最后应打印 =tinyNeDO v3 headless hang passed=。
-
+** 接入与限制
    在带 =Mesh3d + Cloth= 的实体上添加 =ClothSolver::TinyNedoV3= 和显式的 =ClothVbdMaterial=。
    复用质量、挂点、膜和铰链静止几何以及 Mesh 输出；两个材料阻尼必须为零，不支持 LRA、外部摩擦或自碰撞。
    每个子步固定惯性目标。网络跨子步和 tick 保留上次梯度、实际网络位移和步长；仅在创建或重建布料时初始化。
    仅当全布自由行都在 f32 舍入误差量级时抑制位移，以免归一化把静止误差放大；这不是能量下降保证。
-   FP32 权重、绑定和管线在初始化时准备，求解迭代不回读 GPU。此例不测大网格收敛或性能。
+   FP32 权重、绑定和管线在初始化时准备，求解迭代不回读 GPU。
 ** Headless：固定预算连续 tick
    从 workspace 根目录运行 =cargo run -p bevy_cloth --example cloth-solve-bench -- --realtime=。
    默认每档预热 5 tick，再计 30 tick；追加 =30 41= 只测每边 41 个顶点。计数范围 1–600。
@@ -168,10 +165,16 @@
    从侧面看四角是否固定、布面接触静止球后是否穿过球面或持续抖动。也可切到 Collision 单步观察挂布贴球；球与 VBD 一样固定在 z=-0.5 m。
    这是 Bevy 网格碰撞的视觉检查，不是上游轨迹对照。
 ** GPU 回归测试
-   =cargo test -j 2 -p bevy_cloth --lib neural -- --ignored --nocapture= 显式运行两项需要计算设备的测试：
+   以下测试需要计算设备，不需要窗口或时间戳，默认跳过。
+   =cargo test -p bevy_cloth --lib neural -- --ignored= 检查网络与物理输入：
    - 前向：实际求解器读取同一份含挂点的输入（625 个顶点、40 个簇、3 个超级簇）。位移相对无穷范数误差须 ≤ 3e-5，
      log_scale 最大绝对误差须 ≤ 1e-4；只关闭超级簇时，位移误差必须超出容差。数据来源与校验见 [[file:tests/fixtures/tinynedo/README.md][固定参考数据]]。
    - 梯度：逐分量比较 GPU 梯度与独立 f64 能量的中心差分，并检查预测不覆盖历史梯度、位移和步长。
+
+   =cargo test -p bevy_cloth --test tinynedo -- --ignored= 从生产求解器的 GPU Mesh 读回双三角布片：
+   - 检查挂点固定、位置有限、零重力静止漂移小于 1e-6 m，以及重力下六个 tick 内的下垂。
+   - 零重力下偏移一个挂点，首步 10 轮后自由点力残差须低于初始值的 85%。同一 App 重建后，前两步逐点位置差须小于 1e-6 m。
+   这些阈值只针对该无接触用例，不是任意网格的收敛保证。
 * VBD
   在同一实体上添加 =Cloth=、=ClothSolver::Vbd= 和显式的
   =ClothVbdMaterial=。膜的 =shear= 与 =area= 单位为 N/m，=bend= 单位为 N，
