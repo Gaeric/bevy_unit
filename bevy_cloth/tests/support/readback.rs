@@ -14,11 +14,7 @@ use bevy::{
     },
 };
 
-pub(super) fn positions(
-    app: &App,
-    mesh: &Handle<Mesh>,
-    expected_count: usize,
-) -> Option<Vec<Vec3>> {
+pub fn positions(app: &App, mesh: &Handle<Mesh>, expected_count: usize) -> Option<Vec<Vec3>> {
     let world = app.sub_app(RenderApp).world();
     let render_mesh = world
         .resource::<RenderAssets<RenderMesh>>()

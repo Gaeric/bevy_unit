@@ -1,195 +1,198 @@
-//! Headless single-substep residual scan or fixed-budget continuous GPU ticks.
+//! Fixed-budget tinyNeDO ticks. One cloth stays alive across warmup and measurement.
+
+use bevy::{prelude::*, render::renderer::RenderAdapterInfo, time::TimeUpdateStrategy};
+use bevy_cloth::{
+    Cloth, ClothSolver, ClothStepSettings, ClothUniformMass, ClothVbdMaterial, FixedAttachment,
+    debug::timing::{ClothGpuTimings, TimingSnapshot, TimingStatus},
+};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 mod fixture;
-use fixture::Fixture;
-#[path = "../../tests/support/tinynedo_potential.rs"]
-mod potential;
-mod realtime;
+#[path = "../../tests/support/headless.rs"]
 mod runner;
 
-use bevy::{prelude::*, render::renderer::RenderAdapterInfo};
-use bevy_cloth::ClothSolver;
+const USAGE: &str = "usage: cloth-solve-bench --realtime [ticks: 1..600] [side: 25|33|41|64|128|201]\nDefaults: 30 measured ticks after 5 warmup ticks, all grids.";
+const WARMUP: u64 = 5;
+// Vertices per side, sweeps per substep. The 41x41 case uses the Attach budget.
+const CASES: [(u32, u32); 6] = [(25, 6), (33, 8), (41, 4), (64, 8), (128, 8), (201, 8)];
+const SUBSTEPS: u32 = 2;
 
-const TARGETS: [f64; 2] = [0.10, 0.01];
-const SOLVERS: [ClothSolver; 2] = [ClothSolver::Vbd, ClothSolver::TinyNedoV3];
-
-// Replay prefixes from the same initial state. Never assume monotone convergence
-// (a binary search over budgets would miss an earlier crossing).
-fn curve(
-    app: &mut App,
-    fixture: &Fixture,
-    solver: ClothSolver,
-    limit: u32,
-    r0: f64,
-    show: bool,
-) -> Vec<f64> {
-    let mut values = vec![r0];
-    for k in 1..=limit {
-        let (points, _) = runner::solve(app, fixture, solver, k, false);
-        let r = fixture.residual(&points);
-        if show {
-            println!(
-                "curve {solver:?} K={k} rms_N={r:.8e} relative={:.6e}",
-                r / r0
-            );
-        }
-        values.push(r);
+fn options(args: &[String]) -> Result<(u64, Option<u32>), String> {
+    let ticks = args
+        .first()
+        .map_or("30", String::as_str)
+        .parse()
+        .map_err(|_| USAGE)?;
+    let side = args
+        .get(1)
+        .map(|arg| arg.parse())
+        .transpose()
+        .map_err(|_| USAGE)?;
+    if args.len() > 2
+        || !(1..=600).contains(&ticks)
+        || side.is_some_and(|n| !CASES.iter().any(|&(size, _)| size == n))
+    {
+        return Err(USAGE.into());
     }
-    values
+    Ok((ticks, side))
 }
 
-fn first_crossing(values: &[f64], target: f64) -> Option<u32> {
-    values.iter().position(|&r| r <= target).map(|k| k as u32)
+fn main() -> Result<(), String> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.is_empty() || matches!(args.last().map(String::as_str), Some("--help" | "-h")) {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let args = match args.as_slice() {
+        [mode, rest @ ..] if mode == "--realtime" => rest,
+        _ => return Err(USAGE.into()),
+    };
+    let (ticks, selected) = options(args)?;
+    let mut app = runner::app(1.0 / 60.0);
+    let adapter = app.world().resource::<RenderAdapterInfo>();
+    println!(
+        "adapter={} backend={:?} driver={} {}",
+        adapter.name, adapter.backend, adapter.driver, adapter.driver_info
+    );
+    println!(
+        "tinyNeDO v3 FP32 | 60 Hz | 1 m hanging grid | no contact | warmup={WARMUP} ticks={ticks}"
+    );
+    println!("Vertices  Substeps  Iters  Samples  Mean GPU (ms)  Peak GPU (ms)");
+    for (side, iterations) in CASES {
+        if selected.is_some_and(|n| n != side) {
+            continue;
+        }
+        let stats = measure(&mut app, side, iterations, ticks)?;
+        print!(
+            "{:>8}  {SUBSTEPS:>8}  {iterations:>5}  {:>7}",
+            side * side,
+            stats.samples
+        );
+        if unavailable(stats.status) {
+            println!("  unavailable: {:?}", stats.status);
+            break;
+        }
+        let mean = stats.mean_tick_ms.ok_or("missing tick mean")?;
+        let peak = stats.peak.ok_or("missing tick peak")?.milliseconds;
+        if !mean.is_finite() || mean <= 0.0 || !peak.is_finite() || peak < mean {
+            return Err(format!("invalid GPU timestamps: mean={mean}, peak={peak}"));
+        }
+        println!("  {mean:>13.4}  {peak:>13.4}");
+    }
+    Ok(())
 }
 
-struct Measurement {
-    first_k: u32,
-    worst_residual: f64,
-    median_ms: Option<f64>,
+fn unavailable(status: TimingStatus) -> bool {
+    matches!(status, TimingStatus::Unsupported | TimingStatus::OutputOnly)
 }
 
 fn measure(
     app: &mut App,
-    fixture: &Fixture,
-    solver: ClothSolver,
-    k: u32,
-    target: f64,
-    repeats: usize,
-) -> Measurement {
-    // Warm the selected workload and timestamp machinery; don't report this sample.
-    runner::solve(app, fixture, solver, k, true);
-    let mut samples = Vec::with_capacity(repeats);
-    let mut worst_residual = 0.0_f64;
-    for _ in 0..repeats {
-        let (points, ms) = runner::solve(app, fixture, solver, k, true);
-        let r = fixture.residual(&points);
-        assert!(
-            r <= target,
-            "{solver:?} K={k}: replay residual {r:e} exceeds {target:e}"
-        );
-        worst_residual = worst_residual.max(r);
-        if let Some(ms) = ms {
-            samples.push(ms);
+    side: u32,
+    iterations: u32,
+    ticks: u64,
+) -> Result<TimingSnapshot, String> {
+    let (rest, triangles) = fixture::square_grid(side);
+    let mesh = runner::add_mesh(app.world_mut(), &rest, &triangles);
+    let pins = [0, side - 1].map(|particle| FixedAttachment {
+        particle,
+        position: rest[particle as usize],
+    });
+    // Match native/vulkan/bench_vulkan.cpp's density, corner pins and membrane
+    // coefficients. Bending uses our per-rest-edge-length convention instead.
+    let entity = app
+        .world_mut()
+        .spawn((
+            Mesh3d(mesh.clone()),
+            Cloth {
+                particle_mass: 0.28 / ((side - 1) as f32).powi(2),
+                stretch_compliance: 0.0,
+                bend_compliance: 0.0,
+                attachments: pins.to_vec(),
+                collision_margin: 0.0,
+                double_sided: false,
+            },
+            ClothUniformMass,
+            ClothSolver::TinyNedoV3,
+            ClothVbdMaterial {
+                shear: 30.0,
+                area: 30.0,
+                bend: 0.005,
+                ..default()
+            },
+            ClothStepSettings {
+                gravity: Vec3::NEG_Y * 9.81,
+                substeps: SUBSTEPS,
+                iterations,
+            },
+        ))
+        .id();
+
+    // Upload and initialize the tick cursor before the first fixed update.
+    app.insert_resource(TimeUpdateStrategy::FixedTimesteps(0));
+    app.update();
+    app.update();
+    let warmup = window(app, entity, WARMUP)?;
+    if unavailable(warmup.status) {
+        return Ok(warmup);
+    }
+    let stats = window(app, entity, ticks)?;
+    let points = runner::positions(app, &mesh, rest.len()).ok_or("missing solved output mesh")?;
+    if let Some(i) = points.iter().position(|p| !p.is_finite()) {
+        return Err(format!("{side}x{side}: nonfinite position at vertex {i}"));
+    }
+    for pin in pins {
+        if points[pin.particle as usize] != pin.position {
+            return Err(format!("{side}x{side}: pin {} moved", pin.particle));
         }
     }
-    let median = if samples.is_empty() {
-        None
-    } else {
-        assert_eq!(samples.len(), repeats, "incomplete GPU timing series");
-        samples.sort_by(f64::total_cmp);
-        Some(samples[samples.len() / 2]) // repeats is odd
-    };
-    Measurement {
-        first_k: k,
-        worst_residual,
-        median_ms: median,
+    if points == rest {
+        return Err(format!("{side}x{side}: no free vertex moved"));
     }
+    app.world_mut().despawn(entity);
+    app.world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .remove(mesh.id());
+    app.update();
+    Ok(stats)
 }
 
-fn main() -> Result<(), String> {
-    let usage = "usage: cloth-solve-bench [max_iterations: 1..64] [odd_repeats: 1..99] [--medium | --high-res] [--curve]";
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|arg| arg == "--realtime") {
-        return realtime::run(&args[1..]);
-    }
-    let show_curve = args.iter().any(|s| s == "--curve");
-    let medium = args.iter().any(|s| s == "--medium");
-    let high_res = args.iter().any(|s| s == "--high-res");
-    if medium && high_res {
-        return Err(usage.into());
-    }
-    let mut args = args
-        .into_iter()
-        .filter(|s| !matches!(s.as_str(), "--curve" | "--medium" | "--high-res"));
-    let limit = args.next().unwrap_or_else(|| "16".into());
-    if limit == "--help" || limit == "-h" {
-        println!(
-            "{usage}\nDefaults: 16 iterations, 5 timed replays per target.\n{}",
-            realtime::USAGE
-        );
-        return Ok(());
-    }
-    let limit: u32 = limit.parse().map_err(|_| usage)?;
-    let repeats: usize = args
-        .next()
-        .unwrap_or_else(|| "5".into())
-        .parse()
-        .map_err(|_| usage)?;
-    if !(1..=64).contains(&limit)
-        || !(1..=99).contains(&repeats)
-        || repeats % 2 == 0
-        || args.next().is_some()
-    {
-        return Err(usage.into());
-    }
-
-    let mut app = runner::app(potential::DT);
-    let adapter = app.world().resource::<RenderAdapterInfo>();
-    println!(
-        "adapter={} backend={:?} driver={} {}; max_iterations={limit} repeats={repeats}",
-        adapter.name, adapter.backend, adapter.driver, adapter.driver_info
-    );
-    let (name, fixture) = if high_res {
-        ("high-res", Fixture::grid(200))
-    } else if medium {
-        ("medium", Fixture::grid(64))
-    } else {
-        ("micro", Fixture::micro())
-    };
-    let r0 = fixture.residual(&fixture.initial);
-    assert!(r0 > 0.0, "benchmark requires a nonzero initial force");
-    println!(
-        "fixture={name} vertices={} triangles={} pins={} zero gravity, dt={} s, K=0 rms_N={r0:.8e}",
-        fixture.rest.len(),
-        fixture.triangles.len(),
-        fixture.pins.len(),
-        potential::DT
-    );
-    let curves = SOLVERS.map(|solver| curve(&mut app, &fixture, solver, limit, r0, show_curve));
-    println!(
-        "\nTarget   Target (N)  Solver          First K   Max RMS (N)  Median GPU (ms)  Time / VBD"
-    );
-    println!(
-        "------  -----------  ------------  ---------  ------------  ---------------  ----------"
-    );
-    for fraction in TARGETS {
-        let target = fraction * r0;
-        let percent = format!("{:.0}%", fraction * 100.0);
-        let mut vbd_ms = None;
-        for (solver, values) in SOLVERS.into_iter().zip(&curves) {
-            let name = match solver {
-                ClothSolver::Vbd => "VBD",
-                ClothSolver::TinyNedoV3 => "tinyNeDO v3",
-                _ => unreachable!(),
-            };
-            let Some(k) = first_crossing(values, target) else {
-                println!(
-                    "{percent:>6}  {target:>11.4e}  {name:<12}  {:>9}  {:>12}  {:>15}  {:>10}",
-                    format!(">{limit}"),
-                    "-",
-                    "-",
-                    "-"
-                );
-                continue;
-            };
-            let m = measure(&mut app, &fixture, solver, k, target, repeats);
-            if solver == ClothSolver::Vbd {
-                vbd_ms = m.median_ms;
-            }
-            let ms = m
-                .median_ms
-                .map_or_else(|| "unavailable".into(), |t| format!("{t:.4}"));
-            let ratio = match (m.median_ms, vbd_ms) {
-                (Some(t), Some(base)) => format!("{:.2}x", t / base),
-                _ => "-".into(),
-            };
-            println!(
-                "{percent:>6}  {target:>11.4e}  {name:<12}  {:>9}  {:>12.4e}  {ms:>15}  {ratio:>10}",
-                m.first_k, m.worst_residual
-            );
+/// Reset statistics, not the optimizer or the cloth. Keep at most two queries
+/// pending so the bounded readback pool never silently biases the mean.
+fn window(app: &mut App, entity: Entity, ticks: u64) -> Result<TimingSnapshot, String> {
+    app.world_mut()
+        .resource_mut::<ClothGpuTimings>()
+        .set_target(Some(entity));
+    let mut sent = 0;
+    let mut deadline = Instant::now() + runner::TIMEOUT;
+    loop {
+        let stats = app.world().resource::<ClothGpuTimings>().snapshot();
+        if stats.skipped != 0 || stats.samples > sent {
+            return Err(format!("invalid sample count: sent={sent}, {stats:?}"));
         }
+        if stats.samples == ticks || unavailable(stats.status) {
+            app.insert_resource(TimeUpdateStrategy::FixedTimesteps(0));
+            app.world_mut()
+                .resource_mut::<ClothGpuTimings>()
+                .set_target(None);
+            return Ok(stats);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("GPU timing stalled: sent={sent}, {stats:?}"));
+        }
+        let advance = sent < ticks && sent - stats.samples < 2;
+        if advance {
+            sent += 1;
+            deadline = Instant::now() + runner::TIMEOUT;
+        } else {
+            thread::sleep(Duration::from_millis(1));
+        }
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(u32::from(advance)));
+        app.update();
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -197,9 +200,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selects_first_crossing_even_if_later_sweeps_regress() {
-        let values = [1.0, 0.3, 0.1, 0.4, 0.04];
-        assert_eq!(first_crossing(&values, 0.1), Some(2));
-        assert_eq!(first_crossing(&values, 0.01), None);
+    fn realtime_accepts_only_known_grids_and_bounded_sample_counts() {
+        assert_eq!(options(&[]), Ok((30, None)));
+        assert_eq!(options(&["1".into(), "41".into()]), Ok((1, Some(41))));
+        assert!(options(&["0".into()]).is_err());
+        assert!(options(&["601".into()]).is_err());
+        assert!(options(&["30".into(), "40".into()]).is_err());
+        assert!(options(&["30".into(), "41".into(), "--curve".into()]).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires GPU encoder timestamps"]
+    fn realtime_counts_only_measured_ticks_across_grid_changes() {
+        let mut app = runner::app(1.0 / 60.0);
+        for (side, iterations, ticks) in [(25, 6, 7), (41, 4, 1)] {
+            let before = app.world().resource::<Time<Fixed>>().elapsed();
+            let stats = measure(&mut app, side, iterations, ticks).expect("timed trajectory");
+            assert_eq!(stats.status, TimingStatus::TotalsOnly);
+            assert_eq!(stats.samples, ticks);
+            assert_eq!(stats.skipped, 0);
+            let clock = app.world().resource::<Time<Fixed>>();
+            assert_eq!(
+                clock.elapsed() - before,
+                clock.timestep() * (WARMUP + ticks) as u32
+            );
+        }
     }
 }
