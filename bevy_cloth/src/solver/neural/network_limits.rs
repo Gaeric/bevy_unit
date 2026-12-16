@@ -1,8 +1,11 @@
-//! Preflight the shape, address space and fixed-point pools used by the pinned kernels.
+//! Preflight the shape, address space and fixed-point pools used by the v3 kernels.
 
 use crate::prepare::TinyNedoGraph;
 
-use super::{WEIGHTS, WIDTH, WORKGROUP};
+use super::{FP32_WEIGHTS, WIDTH, WORKGROUP};
+
+// The largest shared allocation is Reduce's peak, free count and square sum.
+const SHARED_BYTES: u32 = 3 * WORKGROUP * 4;
 
 pub(super) struct Shape {
     pub vertices: u32,
@@ -56,19 +59,21 @@ fn validate_partition(
 
 impl Shape {
     pub(super) fn checked(graph: &TinyNedoGraph, limits: &wgpu::Limits) -> Result<Self, String> {
-        // nedo_encode uses 8 storage + 1 uniform. nedo_update has 2048 f32s in workgroup memory.
+        // Update uses 8 storage bindings. The highest binding index is Pool's 15.
         if limits.max_storage_buffers_per_shader_stage < 8
             || limits.max_uniform_buffers_per_shader_stage < 1
             || (limits.max_buffers_and_acceleration_structures_per_shader_stage != 0
                 && limits.max_buffers_and_acceleration_structures_per_shader_stage < 9)
-            || limits.max_bind_groups < 3
-            || limits.max_bindings_per_bind_group < 8
+            || limits.max_bind_groups < 1
+            || limits.max_bindings_per_bind_group < 16
+            || limits.max_compute_workgroup_storage_size < SHARED_BYTES
             || limits.max_uniform_buffer_binding_size < 16
             || limits.max_compute_workgroup_size_x < WORKGROUP
             || limits.max_compute_invocations_per_workgroup < WORKGROUP
-            || limits.max_compute_workgroup_storage_size < 8192
         {
-            return Err("tinyNeDO needs 3 bind groups (binding indices 0..7), 8 storage buffers + 1 uniform, 64 lanes and 8192 bytes of workgroup storage".into());
+            return Err(format!(
+                "tinyNeDO needs bindings 0..15, 8 storage buffers + 1 uniform, 64 lanes and {SHARED_BYTES} bytes of workgroup storage"
+            ));
         }
 
         // All three pools sum round(value * 4096) in i32. LayerNorm over 32
@@ -112,7 +117,11 @@ impl Shape {
             supers: s as u32,
         };
 
-        let largest_dispatch = shape.vertices.max(shape.supers * WIDTH).div_ceil(WORKGROUP);
+        // Each hop covers two nodes per workgroup; supers never outnumber clusters.
+        let largest_dispatch = shape
+            .vertices
+            .max(shape.clusters * WIDTH)
+            .div_ceil(WORKGROUP);
         if largest_dispatch > limits.max_compute_workgroups_per_dimension {
             return Err(format!(
                 "tinyNeDO needs {largest_dispatch} workgroups along X, limit {}",
@@ -122,7 +131,7 @@ impl Shape {
         // C and S cannot exceed N. All other scratch, id and row-pointer
         // buffers fit in the fine feature tensor, including tiny graphs.
         let largest_buffer = [
-            WEIGHTS.len() as u64,
+            FP32_WEIGHTS.len() as u64,
             n as u64 * u64::from(WIDTH) * 4,
             graph.neighbors.len() as u64 * 4,
             graph.coarse_neighbors.len() as u64 * 4,
@@ -148,8 +157,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn neural_preflight_accounts_for_clear_width_and_device_limits() {
-        // No edges at any level. Each singleton still has a full-width feature row.
+    fn neural_preflight_accounts_for_hop_width_and_device_limits() {
+        // C=67, S=5: coarse hops need 34 groups, super hops only need 3.
         let mut graph = TinyNedoGraph {
             rows: vec![0; 68],
             neighbors: vec![],
@@ -157,21 +166,31 @@ mod tests {
             cluster_inv: vec![1.0; 67],
             coarse_rows: vec![0; 68],
             coarse_neighbors: vec![],
-            super_id: (0..67).collect(),
-            super_inv: vec![1.0; 67],
-            super_rows: vec![0; 68],
+            super_id: (0..67).map(|i| i / 16).collect(),
+            super_inv: vec![1.0 / 16.0, 1.0 / 16.0, 1.0 / 16.0, 1.0 / 16.0, 1.0 / 3.0],
+            super_rows: vec![0; 6],
             super_neighbors: vec![],
         };
         let mut limits = wgpu::Limits::default();
-        limits.max_compute_workgroups_per_dimension = 34; // ceil(67 * 32 / 64)
+        limits.max_compute_workgroups_per_dimension = 34;
         assert!(Shape::checked(&graph, &limits).is_ok());
         limits.max_compute_workgroups_per_dimension = 33;
         assert!(Shape::checked(&graph, &limits).is_err());
         limits = wgpu::Limits::default();
-        limits.max_compute_workgroup_storage_size = 8191;
+        limits.max_storage_buffer_binding_size = FP32_WEIGHTS.len() as u64 - 1;
         assert!(Shape::checked(&graph, &limits).is_err());
         limits = wgpu::Limits::default();
-        limits.max_storage_buffer_binding_size = WEIGHTS.len() as u64 - 1;
+        limits.max_compute_workgroup_storage_size = SHARED_BYTES - 1;
+        assert!(Shape::checked(&graph, &limits).is_err());
+        // Synthetic oversized clusters exercise the fine dispatch limit. The
+        // production builder caps membership at 16, so coarse normally dominates.
+        graph.cluster_id = (0..67 * 64).map(|i| i / 64).collect();
+        graph.cluster_inv.fill(1.0 / 64.0);
+        graph.rows.resize(67 * 64 + 1, 0);
+        limits.max_compute_workgroup_storage_size = SHARED_BYTES;
+        limits.max_compute_workgroups_per_dimension = 67;
+        assert!(Shape::checked(&graph, &limits).is_ok());
+        limits.max_compute_workgroups_per_dimension = 66;
         assert!(Shape::checked(&graph, &limits).is_err());
         graph.super_id[66] = 67;
         assert!(Shape::checked(&graph, &wgpu::Limits::default()).is_err());

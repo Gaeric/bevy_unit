@@ -25,7 +25,7 @@ Each record stores only its little-endian payload. For small inputs replace `k.`
 
 `k.grad_in.w` is the pin flag (1 for the 25 pinned vertices, 0 for the 600 free ones). Scale records are triples: upstream's `conformance/run_webgpu.mjs:kernelForward` loads the input at lanes 0–2 of eight f32s, then reads the output from lanes 4–6.
 
-The [vendor directory](../../../src/solver/neural/vendor) holds the two unmodified reference shaders, FP32 weights (13,384 elements, 53,536 bytes), manifest and license notices.
+The [vendor directory](../../../src/solver/neural/vendor) holds the two unmodified reference shaders, FP32 weights (13,384 elements, 53,536 bytes), manifest and license notices. Production runs `fine.wgsl` and `hop.wgsl`. The forward test reconstructs the upstream displacement from the GPU direction, scale multiplier and pin mask; the integration test exercises the actual position update.
 
 ## Verify or regenerate
 

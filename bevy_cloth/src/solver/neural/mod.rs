@@ -72,12 +72,12 @@ fn storage_array<T: Pod>(device: &Device, label: &str, entries: &[T]) -> Buffer 
     })
 }
 
-struct PhysicsStage {
+struct Kernel {
     pipeline: wgpu::ComputePipeline,
     bindings: wgpu::BindGroup,
 }
 
-impl PhysicsStage {
+impl Kernel {
     fn new(
         device: &Device,
         module: &wgpu::ShaderModule,
@@ -116,11 +116,11 @@ impl PhysicsStage {
 
 pub(crate) struct NeuralCloth {
     network: NeuralNetwork,
-    predict: PhysicsStage,
-    clear_activity: PhysicsStage,
-    gather: PhysicsStage,
-    apply: PhysicsStage,
-    velocity: PhysicsStage,
+    predict: Kernel,
+    clear_activity: Kernel,
+    gather: Kernel,
+    apply: Kernel,
+    velocity: Kernel,
     workgroups: u32,
 }
 
@@ -187,9 +187,8 @@ impl NeuralCloth {
             label: Some("tinyNeDO cloth physics"),
             source: wgpu::ShaderSource::Wgsl(physics_source().into()),
         });
-        let stage = |entry: &str, buffers: &[(u32, &Buffer)]| {
-            PhysicsStage::new(device, &module, entry, buffers)
-        };
+        let stage =
+            |entry: &str, buffers: &[(u32, &Buffer)]| Kernel::new(device, &module, entry, buffers);
         let material = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("tinyNeDO material"),
             contents: bytemuck::bytes_of(&[material.shear, material.area, material.bend, 0.0]),
@@ -264,7 +263,7 @@ impl NeuralCloth {
                 (10, &network.last_grad),
                 (11, &network.last_update),
                 (12, &network.log_scale),
-                (13, &network.update),
+                (13, &network.direction),
                 (14, &activity),
             ],
         );

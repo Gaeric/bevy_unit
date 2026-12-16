@@ -1,4 +1,4 @@
-//! Compare the production gather (before inference) to a scalar energy oracle.
+//! Check both physics boundaries: energy gradient in, accepted displacement out.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -185,5 +185,35 @@ fn neural_gradient_matches_finite_difference() {
                 want[axis]
             );
         }
+    }
+
+    // Exercise the production accept kernel with known factors and an active gradient.
+    // A tiny x component rounds away at one vertex: history must record the actual step.
+    let direction = Vec3::new(1e-9, -0.5, 0.25);
+    let scale = Vec3::new(0.125, 0.25, 0.0625);
+    let next_log = scale.ln().extend(0.0).to_array();
+    let net = &neural.network;
+    queue.write_buffer(
+        &net.direction,
+        0,
+        bytemuck::cast_slice(&[direction.extend(0.0).to_array(); 4]),
+    );
+    queue.write_buffer(
+        &net.log_scale,
+        16,
+        bytemuck::cast_slice(&[next_log, scale.extend(0.0).to_array()]),
+    );
+    let mut encoder = device.create_command_encoder(&Default::default());
+    neural
+        .apply
+        .record(&mut encoder.begin_compute_pass(&Default::default()), 1);
+    queue.submit([encoder.finish()]);
+    assert_eq!(read_rows(device, &queue, &net.last_grad), rows);
+    assert_eq!(read_rows(device, &queue, &net.log_scale)[0], next_log);
+    let accepted = read_rows(device, &queue, &net.last_update);
+    assert_eq!(accepted[..2], [[0.0; 4]; 2]);
+    for i in 2..4 {
+        let delta = (x[i] + direction * scale) - x[i];
+        assert_eq!(accepted[i], delta.extend(0.0).to_array());
     }
 }

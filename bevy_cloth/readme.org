@@ -147,13 +147,18 @@
    复用质量、挂点、膜和铰链静止几何以及 Mesh 输出；两个材料阻尼必须为零，不支持 LRA、外部摩擦或自碰撞。
    每个子步固定惯性目标。网络跨子步和 tick 保留上次梯度、实际网络位移和步长；仅在创建或重建布料时初始化。
    仅当全布自由行都在 f32 舍入误差量级时抑制位移，以免归一化把静止误差放大；这不是能量下降保证。
-   FP32 权重、绑定和管线在初始化时准备，求解迭代不回读 GPU。
+   使用 FP32，权重、绑定、静态层级成员表和管线在初始化时准备，求解迭代不回读 GPU。
+** GPU 执行组织
+   [[file:src/solver/neural/network.rs][网络调度]]按层分工。[[file:src/solver/neural/fine.wgsl][细层]]每组 64 个顶点，每线程一个顶点，按四通道向量计算。Update 每生成 4 个隐藏通道就累加到下一层，不保存完整的 64 维隐藏层。
+   邻居特征按顶点连续存放；残差按四通道块连续存放所有顶点。Update 读本顶点残差时加上粗层回填，再复用原位置供全局池化，按连续 64 个顶点求和后取整。
+   [[file:src/solver/neural/hop.wgsl][粗层与超级簇]]每组 2 个节点，每节点 32 个线程。两级聚合都按成员表收集，逐成员定点取整后累加。不依赖特定子组宽度。
+   每轮只计算一次全布 RMS 和一次步长预测。Apply 用方向乘新步长，记录实际接受的位移并提升步长历史。
 ** Headless：固定预算连续 tick
    从 workspace 根目录运行 =cargo run -p bevy_cloth --example cloth-solve-bench -- --realtime=。
    默认每档预热 5 tick，再计 30 tick；追加 =30 41= 只测每边 41 个顶点。计数范围 1–600。
    每边顶点数 25 / 33 / 41 / 64 / 128 / 201，每 tick 两个子步，每子步分别迭代 6 / 8 / 4 / 8 / 8 / 8 轮。
    参照上游 Vulkan 网格：1 m 方布固定上两角，粒子质量 0.28 × 格宽² kg，shear 和 area 均为 30 N/m。
-   使用本项目的 FP32 v3、bend = 0.005 N 和重力，不加风、接触或阻尼。不是上游完整场景或 GLB 轨迹。
+   使用本项目的 v3、bend = 0.005 N 和重力，不加风、接触或阻尼。不是上游完整场景或 GLB 轨迹。
    每档复用同一块布，步长 1/60 s。先核对 adapter 和 Samples；均值、峰值为整 tick GPU 毫秒，不含 Mesh 输出与渲染。
    异步读回积压时暂停推进，漏测报错，不支持整 tick 计时则显示 unavailable。末帧检查有限值、挂点和自由点运动，不判收敛。
    对照 GLB 时选择 tinyNeDO v3，打开 GPU Timing。Attach 默认 2×4；High Resolution 默认 10×10，需改为 2×8 后点 Apply 才与此处迭代预算相同。
@@ -165,15 +170,15 @@
    给静止的 =Mesh3d= 实体加 =VbdStaticCollider=（自动添加 =MeshCollider=），并与布料使用相同的 =CollisionGroup=，默认组为 0。
    不给 tinyNeDO 布料加 =ClothVbdContact=：这里不是刚度惩罚项。每个子步在最后一轮网络更新后，依次对已就绪的静态碰撞体做 BVH 法向投影，
    沿用 =Cloth::collision_margin= 和 =double_sided=，跳过硬挂点，再用修正后的位置重建速度。只做离散接触，不支持运动或蒙皮碰撞体。
-   运行 =cargo run -j 2 -p bevy_cloth --example velvet-glb-scenes=，在 Attach 场景选 =tinyNeDO v3=。等 =Paused, tick 0= 后按 Space 播放，
+   运行 =cargo run -p bevy_cloth --example velvet-glb-scenes=，在 Attach 场景选 =tinyNeDO v3=。等 =Paused, tick 0= 后按 Space 播放，
    从侧面看四角是否固定、布面接触静止球后是否穿过球面或持续抖动。也可切到 Collision 单步观察挂布贴球；球与 VBD 一样固定在 z=-0.5 m。
    这是 Bevy 网格碰撞的视觉检查，不是上游轨迹对照。
 ** GPU 回归测试
    以下测试需要计算设备，不需要窗口或时间戳，默认跳过。
    =cargo test -p bevy_cloth --lib neural -- --ignored= 检查网络与物理输入：
-   - 前向：实际求解器读取同一份含挂点的输入（625 个顶点、40 个簇、3 个超级簇）。位移相对无穷范数误差须 ≤ 3e-5，
-     log_scale 最大绝对误差须 ≤ 1e-4；只关闭超级簇时，位移误差必须超出容差。数据来源与校验见 [[file:tests/fixtures/tinynedo/README.md][固定参考数据]]。
-   - 梯度：逐分量比较 GPU 梯度与独立 f64 能量的中心差分，并检查预测不覆盖历史梯度、位移和步长。
+   - 前向：625 个顶点、40 个簇、3 个超级簇，从 GPU 方向、步长和挂点掩码还原位移，对照上游 FP32 [[file:tests/fixtures/tinynedo/README.md][固定参考数据]]。
+     饱和和小输入的位移相对无穷范数误差分别须 ≤ 3e-5 和 1.5e-4；log_scale 最大绝对误差须 ≤ 1e-4。关闭超级簇时饱和输入须超限。
+   - 物理交接：比较 GPU 梯度与独立 f64 能量的中心差分，检查预测不覆盖历史，并用已知方向和步长验证挂点、实际位移和步长提升。
 
    =cargo test -p bevy_cloth --test tinynedo -- --ignored= 从生产求解器的 GPU Mesh 读回双三角布片：
    - 检查挂点固定、位置有限、零重力静止漂移小于 1e-6 m，以及重力下六个 tick 内的下垂。

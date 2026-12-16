@@ -17,26 +17,46 @@ fn floats(bytes: &[u8]) -> Vec<f32> {
     words(bytes).into_iter().map(f32::from_bits).collect()
 }
 
-/// Includes both log-scale slots after the per-vertex update array.
+#[test]
+fn neural_membership_keeps_noncontiguous_children_in_order() {
+    let (rows, children) = membership(&[1, 0, 2, 0, 1], 3);
+    assert_eq!(rows, [0, 2, 4, 5]);
+    assert_eq!(children, [1, 3, 0, 4, 2]);
+}
+
+/// Reconstruct the upstream output format from the factors consumed by Apply.
 fn forward(device: &Device, queue: &wgpu::Queue, net: &NeuralNetwork) -> Vec<f32> {
-    let bytes = net.update.size();
+    let bytes = net.direction.size();
     let result = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("nedo test readback"),
-        size: bytes + 32,
+        size: 2 * bytes + net.log_scale.size(),
         usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     net.record(&mut encoder.begin_compute_pass(&Default::default()), None);
-    encoder.copy_buffer_to_buffer(&net.update, 0, &result, 0, bytes);
-    encoder.copy_buffer_to_buffer(&net.log_scale, 0, &result, bytes, 32);
+    encoder.copy_buffer_to_buffer(&net.direction, 0, &result, 0, bytes);
+    encoder.copy_buffer_to_buffer(&net.log_scale, 0, &result, bytes, 48);
+    encoder.copy_buffer_to_buffer(&net.grad, 0, &result, bytes + 48, bytes);
     queue.submit([encoder.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();
     let slice = result.slice(..);
     slice.map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     rx.recv().unwrap().unwrap();
-    floats(&slice.get_mapped_range().unwrap())
+    let mut data = floats(&slice.get_mapped_range().unwrap());
+    let (updates, tail) = data.split_at_mut(bytes as usize / 4);
+    let (scales, grad) = tail.split_at(12);
+    for (d, g) in updates.chunks_exact_mut(4).zip(grad.chunks_exact(4)) {
+        assert!(d.iter().all(|v| v.is_finite()));
+        let free = if g[3] < 0.5 { 1.0 } else { 0.0 };
+        for axis in 0..3 {
+            d[axis] *= scales[8 + axis] * free;
+        }
+        d[3] = free;
+    }
+    data.truncate(bytes as usize / 4 + 12);
+    data
 }
 
 // Upstream uses the largest xyz error divided by the largest reference
@@ -128,7 +148,7 @@ fn neural_forward_parity_and_reuse() {
     let full_len = net.stages.len();
     net.stages
         .retain(|stage| !stage.timing.label().starts_with("super_"));
-    assert_eq!(full_len - net.stages.len(), 5);
+    assert_eq!(full_len - net.stages.len(), 4);
     let disabled = forward(&device, &queue, &net);
     assert!(
         update_error("super disabled", &disabled[..golden.len()], &golden) > UPDATE_REL_LIMIT,

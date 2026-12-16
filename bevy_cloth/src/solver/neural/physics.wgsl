@@ -40,7 +40,7 @@ struct Material {
 @group(0) @binding(10) var<storage, read_write> last_grad: array<vec4<f32>>;
 @group(0) @binding(11) var<storage, read_write> last_update: array<vec4<f32>>;
 @group(0) @binding(12) var<storage, read_write> log_scale: array<vec4<f32>>;
-@group(0) @binding(13) var<storage, read> proposed_update: array<vec4<f32>>;
+@group(0) @binding(13) var<storage, read> direction: array<vec4<f32>>;
 @group(0) @binding(14) var<storage, read_write> needs_update: atomic<u32>;
 
 @compute @workgroup_size(64)
@@ -129,7 +129,8 @@ fn apply_and_accept(@builtin(global_invocation_id) id: vec3<u32>) {
     let particle = particles[i];
     var next = particle.position;
     if particle.inv_mass > 0.0 && atomicLoad(&needs_update) != 0u {
-        next += proposed_update[i].xyz;
+        // The scale head wrote exp(next log scale) once. Only slot 0 is promoted below.
+        next += log_scale[2].xyz * direction[i].xyz;
         particles[i].position = next;
     }
     last_grad[i] = grad[i];
