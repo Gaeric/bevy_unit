@@ -69,11 +69,19 @@ fn update_error(label: &str, actual: &[f32], golden: &[f32]) -> f32 {
     relative
 }
 
+fn check_scale(scales: &[f32], expected: &[f32]) {
+    assert_eq!(expected.len(), 3);
+    for (&got, &want) in scales[4..7].iter().zip(expected) {
+        assert!((got - want).abs() <= 1e-4, "log scale: {got} vs {want}");
+    }
+}
+
 #[test]
 #[ignore = "requires a compute-capable GPU adapter"]
 fn neural_forward_parity_and_reuse() {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = bevy::tasks::block_on(instance.request_adapter(&Default::default())).unwrap();
+    println!("FP32 on {:?}", adapter.get_info());
     let (device, queue) =
         bevy::tasks::block_on(adapter.request_device(&Default::default())).unwrap();
     let graph = TinyNedoGraph {
@@ -89,19 +97,30 @@ fn neural_forward_parity_and_reuse() {
         super_neighbors: words(fixture!("m.super_neighbors")),
     };
     let mut net = NeuralNetwork::new(&device, &graph).unwrap();
+    // The small inputs exercise the scale head without saturating all three axes.
+    let small = floats(fixture!("fwd2.update"));
+    let small_scale = floats(fixture!("fwd2.log_scale"));
+    let golden = floats(fixture!("fwd.update"));
+    let scale = floats(fixture!("fwd.log_scale"));
+    queue.write_buffer(&net.grad, 0, fixture!("k2.grad_in"));
+    queue.write_buffer(&net.last_grad, 0, fixture!("k2.last_grad"));
+    queue.write_buffer(&net.last_update, 0, fixture!("k2.last_update"));
+    queue.write_buffer(&net.log_scale, 0, fixture!("k2.log_scale_in"));
+    let actual = forward(&device, &queue, &net);
+    let (updates, scales) = actual.split_at(small.len());
+    assert!(update_error("small", updates, &small) <= 1.5e-4);
+    check_scale(scales, &small_scale);
+
     queue.write_buffer(&net.grad, 0, fixture!("k.grad_in"));
     queue.write_buffer(&net.last_grad, 0, fixture!("k.last_grad"));
     queue.write_buffer(&net.last_update, 0, fixture!("k.last_update"));
     queue.write_buffer(&net.log_scale, 0, fixture!("k.log_scale_in"));
-    let golden = floats(fixture!("fwd.update"));
     const UPDATE_REL_LIMIT: f32 = 3e-5;
     for _ in 0..2 {
         let actual = forward(&device, &queue, &net);
         let (updates, scales) = actual.split_at(golden.len());
         assert!(update_error("v3", updates, &golden) <= UPDATE_REL_LIMIT);
-        for (&got, want) in scales[4..7].iter().zip(floats(fixture!("fwd.log_scale"))) {
-            assert!((got - want).abs() <= 1e-4, "log scale: {got} vs {want}");
-        }
+        check_scale(scales, &scale);
     }
 
     // Forward does not commit log_scale[1] or update the input histories.

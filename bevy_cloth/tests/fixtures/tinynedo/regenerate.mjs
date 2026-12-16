@@ -112,12 +112,14 @@ csr("coarse", clusters, 234);
 csr("super", supers, 9);
 membership("cluster", verts, clusters);
 membership("super", clusters, supers);
-for (const name of ["k.grad_in", "k.last_grad", "k.last_update"]) {
-  record(inputs, name, Float32Array, 4 * verts);
+for (const suffix of ["", "2"]) {
+  for (const name of ["grad_in", "last_grad", "last_update"]) {
+    record(inputs, `k${suffix}.${name}`, Float32Array, 4 * verts);
+  }
+  record(inputs, `k${suffix}.log_scale_in`, Float32Array, 3);
+  record(golden, `fwd${suffix}.update`, Float32Array, 4 * verts);
+  record(golden, `fwd${suffix}.log_scale`, Float32Array, 3);
 }
-record(inputs, "k.log_scale_in", Float32Array, 3);
-record(golden, "fwd.update", Float32Array, 4 * verts);
-record(golden, "fwd.log_scale", Float32Array, 3);
 
 for (const path of [
   "shaders/tiny_nedo_v2.wgsl",
@@ -127,10 +129,8 @@ for (const path of [
   "LICENSE",
   "NOTICE",
 ]) {
-  files.set(
-    `../../../src/solver/neural/vendor/${basename(path)}`,
-    readFileSync(resolve(cwd, path)),
-  );
+  const bytes = readFileSync(resolve(cwd, path));
+  files.set(`../../../src/solver/neural/vendor/${basename(path)}`, bytes);
 }
 for (const [name, bytes] of files) {
   writeFileSync(new URL(name, import.meta.url), bytes);
