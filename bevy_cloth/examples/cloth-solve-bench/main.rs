@@ -65,7 +65,7 @@ fn main() -> Result<(), String> {
         adapter.name, adapter.device_type, adapter.backend, adapter.driver, adapter.driver_info
     );
     println!(
-        "tinyNeDO v3 FP32 | 60 Hz | 1 m hanging grid | no contact | warmup={WARMUP} ticks={ticks}"
+        "tinyNeDO v3 FP32 streaming | 60 Hz | 1 m hanging grid | no contact | warmup={WARMUP} ticks={ticks}"
     );
     if stages {
         println!("Stage timestamps enabled where supported; compare against a totals-only run.");
