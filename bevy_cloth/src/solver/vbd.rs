@@ -61,7 +61,36 @@ struct Incident {
 }
 
 // WGSL ContactRecord: 32-byte NormalContact + current and previous 8-byte winner keys.
-const CONTACT_STRIDE: u64 = 48;
+pub(super) const CONTACT_STRIDE: u64 = 48;
+
+pub(super) fn contact_records(device: &RenderDevice, count: u32) -> Buffer {
+    device.create_buffer(&BufferDescriptor {
+        label: Some("normal contact records"),
+        size: u64::from(count.max(1)) * CONTACT_STRIDE,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+impl VbdPipelines {
+    pub(super) fn contact_binding(
+        &self,
+        device: &RenderDevice,
+        cache: &PipelineCache,
+        cloth: &ClothBuffers,
+        records: &Buffer,
+    ) -> BindGroup {
+        device.create_bind_group(
+            "normal contact candidates",
+            &cache.get_bind_group_layout(&self.contact_layout),
+            &BindGroupEntries::with_indices((
+                (0, cloth.step_params.as_entire_binding()),
+                (1, cloth.particles.as_entire_binding()),
+                (12, records.as_entire_binding()),
+            )),
+        )
+    }
+}
 
 pub(crate) enum VbdCollider<'a> {
     Static(&'a BindGroup),
@@ -252,26 +281,10 @@ impl VbdBindings {
         let mut contacts = None;
         let solve = (!rest.colors.is_empty()).then(|| {
             let contact_enabled = contact_stiffness > 0.0;
-            let contact_buffer = device.create_buffer(&BufferDescriptor {
-                label: Some("vbd normal contact records"),
-                size: if contact_enabled {
-                    (cloth.particles.size() / size_of::<Particle>() as u64) * CONTACT_STRIDE
-                } else {
-                    CONTACT_STRIDE
-                },
-                usage: BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            });
+            let count = (cloth.particles.size() / size_of::<Particle>() as u64) as u32;
+            let contact_buffer = contact_records(device, if contact_enabled { count } else { 0 });
             if contact_enabled {
-                contacts = Some(device.create_bind_group(
-                    "vbd contact candidates bind group",
-                    &cache.get_bind_group_layout(&pipelines.contact_layout),
-                    &BindGroupEntries::with_indices((
-                        (0, cloth.step_params.as_entire_binding()),
-                        (1, cloth.particles.as_entire_binding()),
-                        (12, contact_buffer.as_entire_binding()),
-                    )),
-                ));
+                contacts = Some(pipelines.contact_binding(device, cache, cloth, &contact_buffer));
             }
             let upload = |label, contents: &[u8], usage| {
                 device.create_buffer_with_data(&BufferInitDescriptor {
@@ -372,25 +385,25 @@ impl VbdBindings {
         }
     }
 
+}
+
+impl VbdContactPipelines<'_> {
     /// Refresh one nearest record per vertex across all eligible meshes.
     pub fn record_contacts(
-        &self,
+        self,
         pass: &mut ComputePass<'_>,
-        pipelines: VbdContactPipelines<'_>,
+        binding: &BindGroup,
         colliders: &[VbdCollider<'_>],
         workgroups: u32,
     ) {
-        let Some(binding) = &self.contacts else {
-            return;
-        };
         // Always invalidate old records, even when the last collider disappeared.
-        pass.set_pipeline(pipelines.reset);
+        pass.set_pipeline(self.reset);
         pass.set_bind_group(0, binding, &[]);
         pass.dispatch_workgroups(workgroups, 1, 1);
         for collider in colliders {
             let (pipeline, binding) = match collider {
-                VbdCollider::Static(binding) => (pipelines.gather_static, *binding),
-                VbdCollider::Skinned(binding) => (pipelines.gather_skinned, *binding),
+                VbdCollider::Static(binding) => (self.gather_static, *binding),
+                VbdCollider::Skinned(binding) => (self.gather_skinned, *binding),
             };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(1, binding, &[]);
@@ -398,6 +411,9 @@ impl VbdBindings {
         }
     }
 
+}
+
+impl VbdBindings {
     /// The caller selects the solve pipeline. Later colors see earlier writes.
     pub fn record_colors(&self, pass: &mut ComputePass<'_>, colors: &[ConstraintColorRange]) {
         let Some(bind_group) = &self.solve else {

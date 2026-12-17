@@ -173,7 +173,7 @@ enum ConstraintSweep<'a> {
 }
 
 struct VbdContactRefresh<'a> {
-    bindings: &'a VbdBindings,
+    binding: &'a BindGroup,
     pipelines: VbdContactPipelines<'a>,
     colliders: Vec<VbdCollider<'a>>,
 }
@@ -476,7 +476,7 @@ pub(crate) fn simulate_cloths(
                 let Some(pipeline) = vbd_solve else {
                     continue;
                 };
-                if bindings.contacts.is_some() {
+                if let Some(binding) = &bindings.contacts {
                     let Some(contact_pipelines) = vbd_contact else {
                         continue;
                     };
@@ -496,7 +496,7 @@ pub(crate) fn simulate_cloths(
                         })
                         .collect();
                     vbd_contact_refresh = Some(VbdContactRefresh {
-                        bindings,
+                        binding,
                         pipelines: contact_pipelines,
                         colliders: vbd_colliders,
                     });
@@ -749,9 +749,9 @@ impl RecordTick<'_> {
                     &mut pass,
                     TimingStage::VbdContactRefresh,
                     |pass| {
-                        refresh.bindings.record_contacts(
+                        refresh.pipelines.record_contacts(
                             pass,
-                            refresh.pipelines,
+                            refresh.binding,
                             &refresh.colliders,
                             self.particle_workgroups,
                         );

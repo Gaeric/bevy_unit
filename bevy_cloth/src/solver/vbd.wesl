@@ -1,5 +1,5 @@
 import super::layout::{Particle, StepParams, ConstraintRangeParams};
-import super::vbd_energy::{VbdBlock, IDENTITY_3, outer_self, evaluate_vbd_membrane, evaluate_vbd_hinge};
+import super::vbd_energy::{VbdBlock, IDENTITY_3, outer_self, evaluate_vbd_membrane, evaluate_vbd_hinge, NormalContact, Winner, ContactRecord, normal_gap};
 import super::super::collision::bvh_query::{closest_hit_with_hint, finite_scalar, QUERY_OK, INVALID_TRIANGLE};
 
 struct Membrane {
@@ -44,23 +44,6 @@ struct Material {
 @group(0) @binding(9) var<storage, read> incidents: array<Incident>;
 @group(0) @binding(10) var<storage, read> membranes: array<Membrane>;
 @group(0) @binding(11) var<storage, read> hinges: array<Hinge>;
-
-struct NormalContact {
-    point_and_distance_squared: vec4<f32>,
-    normal: vec3<f32>, // zero when no candidate was found
-    allow_static_friction: u32, // occupies the former tail padding
-};
-
-struct Winner {
-    source_key: u32, // zero means no winner
-    triangle: u32,
-};
-
-struct ContactRecord {
-    candidate: NormalContact,
-    winner: Winner,
-    previous: Winner,
-};
 
 @group(0) @binding(12) var<storage, read_write> contacts: array<ContactRecord>;
 @group(1) @binding(6) var<uniform> source_key: u32;
@@ -265,7 +248,7 @@ fn solve_vbd_color(@builtin(global_invocation_id) invocation: vec3<u32>) {
     if material.contact_stiffness > 0.0 {
         let contact = contacts[vertex].candidate;
         let normal = contact.normal;
-        let gap = dot(particle.position - contact.point_and_distance_squared.xyz, normal);
+        let gap = normal_gap(contact, particle.position);
         let compression = step.collision_margin - gap;
         if compression > 0.0 && any(normal != vec3<f32>(0.0)) {
             let normal_load = material.contact_stiffness * compression;

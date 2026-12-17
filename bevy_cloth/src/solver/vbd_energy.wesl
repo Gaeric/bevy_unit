@@ -3,6 +3,28 @@
 // Gauss–Newton approximation; neither changes the elastic force.
 import super::constraint_math::{evaluate_bend, wrap_angle_difference};
 
+// Shared by VBD's BVH gather and both energy solvers (48 bytes per vertex).
+struct NormalContact {
+    point_and_distance_squared: vec4<f32>,
+    normal: vec3<f32>, // zero when no candidate was found
+    allow_static_friction: u32,
+};
+
+struct Winner {
+    source_key: u32, // zero means no winner
+    triangle: u32,
+};
+
+struct ContactRecord {
+    candidate: NormalContact,
+    winner: Winner,
+    previous: Winner,
+};
+
+fn normal_gap(contact: NormalContact, position: vec3<f32>) -> f32 {
+    return dot(position - contact.point_and_distance_squared.xyz, contact.normal);
+}
+
 struct VbdBlock {
     force: vec3<f32>,
     hessian: mat3x3<f32>,
