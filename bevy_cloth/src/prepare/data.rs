@@ -41,6 +41,7 @@ pub(crate) enum ConstraintSchedule {
     TinyNedoV3 {
         rest: super::vbd::VbdRestData,
         material: crate::components::ClothVbdMaterial,
+        contact_stiffness: f32,
         graph: super::TinyNedoGraph,
     },
 }

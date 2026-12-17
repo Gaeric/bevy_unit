@@ -327,7 +327,7 @@ pub(crate) fn simulate_cloths(
         }
         let cloth_group = collision_group.copied().unwrap_or_default();
         let particle_workgroups = step_params.particle_count.div_ceil(WORKGROUP_SIZE);
-        if let ConstraintBindGroups::TinyNedoV3(neural) = constraint_bindings {
+        if let ConstraintBindGroups::TinyNedoV3 { neural, contacts } = constraint_bindings {
             let cursor = simulation.tick_cursor.get_or_insert(ticks.requested);
             if *cursor >= ticks.requested {
                 continue;
@@ -338,11 +338,11 @@ pub(crate) fn simulate_cloths(
                     *marked && group.copied().unwrap_or_default() == cloth_group
                 })
                 .filter_map(|(_, refit, _, _)| match refit.ready()? {
-                    (binding, ColliderPose::Rigid(_)) => Some(binding),
+                    (binding, ColliderPose::Rigid(_)) => Some(VbdCollider::Static(binding)),
                     (_, ColliderPose::Skinned(_)) => None,
                 })
                 .collect();
-            if !static_meshes.is_empty() && normal_contact.is_none() {
+            if contacts.is_some() && vbd_contact.is_none() {
                 continue;
             }
             while *cursor < ticks.requested {
@@ -367,6 +367,11 @@ pub(crate) fn simulate_cloths(
                                 label: Some("tinyNeDO substep"),
                                 timestamp_writes: None,
                             });
+                    if let (Some(binding), Some(pipelines)) = (contacts, vbd_contact) {
+                        record_timed(sample.as_mut(), &mut pass, TimingStage::StaticContact, |pass| {
+                            pipelines.record_contacts(pass, binding, &static_meshes, particle_workgroups);
+                        });
+                    }
                     record_timed(sample.as_mut(), &mut pass, TimingStage::Predict, |pass| {
                         neural.predict(pass);
                         if substep == 0
@@ -376,25 +381,6 @@ pub(crate) fn simulate_cloths(
                         }
                     });
                     neural.solve(&mut pass, settings.iterations, sample.as_mut());
-                    // Projection is separate from the learned update. Its displacement
-                    // must enter the velocity used to predict the next substep.
-                    if !static_meshes.is_empty()
-                        && let Some(pipeline) = normal_contact
-                    {
-                        record_timed(
-                            sample.as_mut(),
-                            &mut pass,
-                            TimingStage::StaticContact,
-                            |pass| {
-                                pass.set_pipeline(pipeline);
-                                pass.set_bind_group(0, &contact_bind_group.0, &[]);
-                                for &mesh in &static_meshes {
-                                    pass.set_bind_group(1, mesh, &[]);
-                                    pass.dispatch_workgroups(particle_workgroups, 1, 1);
-                                }
-                            },
-                        );
-                    }
                     record_timed(sample.as_mut(), &mut pass, TimingStage::Velocity, |pass| {
                         neural.reconstruct_velocity(pass);
                     });

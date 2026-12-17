@@ -112,12 +112,13 @@ fn neural_gradient_matches_finite_difference() {
         rest,
         material,
         graph,
+        ..
     } = &prepared.schedule
     else {
         panic!("expected neural schedule");
     };
     assert_eq!((rest.membranes.len(), rest.hinges.len()), (2, 1));
-    let neural = NeuralCloth::new(&render_device, &buffers, rest, *material, graph).unwrap();
+    let neural = NeuralCloth::new(&render_device, &buffers, rest, *material, 0.0, graph).unwrap();
 
     // Prediction must not overwrite any of the optimizer state from the prior step.
     let history = [
@@ -216,4 +217,53 @@ fn neural_gradient_matches_finite_difference() {
         let delta = (x[i] + direction * scale) - x[i];
         assert_eq!(accepted[i], delta.extend(0.0).to_array());
     }
+}
+
+#[test]
+#[ignore = "requires a compute adapter"]
+fn neural_surface_bound_preserves_target_and_accepted_history() {
+    let (prepared, mut step) = prepare_cloth();
+    step.gravity = [0.0, 0.0, -8.0, 0.0];
+    step.collision_margin = 0.01;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = bevy::tasks::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) =
+        bevy::tasks::block_on(adapter.request_device(&Default::default())).unwrap();
+    let render_device = RenderDevice::from(device);
+    let buffers = ClothBuffers::new(&render_device, &prepared, &step);
+    let ConstraintSchedule::TinyNedoV3 { rest, material, graph, .. } = &prepared.schedule else {
+        panic!("expected neural schedule");
+    };
+    let neural = NeuralCloth::new(&render_device, &buffers, rest, *material, 20.0, graph).unwrap();
+    let device = render_device.wgpu_device();
+    // Static z=0 plane. Gravity predicts through it; the bounded iterate is at rest.
+    let mut plane = [0.0_f32; 12];
+    plane[6] = 1.0;
+    queue.write_buffer(&neural.contacts, 0, bytemuck::cast_slice(&[plane; 4]));
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        neural.predict(&mut pass);
+        neural.record_gradient(&mut pass);
+    }
+    queue.submit([encoder.finish()]);
+    let g = read_rows(device, &queue, neural.gradient_buffer());
+    assert_eq!(g[..2], [[0.0, 0.0, 0.0, 1.0]; 2]);
+    for row in &g[2..] {
+        let expected = MASS * 8.0 - 20.0 * step.collision_margin;
+        assert!((row[2] - expected).abs() < 1e-6, "{row:?}");
+    }
+    // One vertex moves into the plane, the other stays inside the soft margin.
+    let net = &neural.network;
+    let mut directions = [[0.0_f32; 4]; 4];
+    directions[2][2] = -0.5;
+    directions[3][2] = 0.5;
+    queue.write_buffer(&net.direction, 0, bytemuck::cast_slice(&directions));
+    queue.write_buffer(&net.log_scale, 32, bytemuck::cast_slice(&[0.01_f32; 4]));
+    let mut encoder = device.create_command_encoder(&Default::default());
+    neural.apply.record(&mut encoder.begin_compute_pass(&Default::default()), 1);
+    queue.submit([encoder.finish()]);
+    let accepted = read_rows(device, &queue, &net.last_update);
+    assert_eq!(accepted[2][2], 0.0);
+    assert_eq!(accepted[3][2], 0.005);
 }

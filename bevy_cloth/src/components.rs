@@ -39,9 +39,9 @@ pub enum ClothSolver {
     /// Requires `ClothVbdMaterial`.
     Vbd,
     /// tinyNeDO v3 learned update using the VBD elastic material and hard pins.
-    /// Requires `ClothVbdMaterial` with zero damping. Projects free vertices against
-    /// same-group `VbdStaticCollider` meshes after each substep's learned updates.
-    /// No long-range attachments, friction, VBD contact stiffness or self-collision.
+    /// Requires `ClothVbdMaterial` with zero damping. Same-group `VbdStaticCollider`
+    /// meshes provide normal penalties and a surface bound during prediction and updates.
+    /// No long-range attachments, friction or self-collision.
     TinyNedoV3,
 }
 
@@ -90,7 +90,8 @@ impl ClothVbdMaterial {
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct ClothUniformMass;
 
-/// Opt-in VBD contact with static and compute-skinned meshes. Read when adding `Cloth`.
+/// Normal contact stiffness, read when adding `Cloth`. VBD opts in for static and
+/// compute-skinned meshes. tinyNeDO uses static meshes only, defaulting to 200 N/m.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct ClothVbdContact {
     /// Normal penalty stiffness in N/m. Must be finite and nonnegative; zero disables contact.

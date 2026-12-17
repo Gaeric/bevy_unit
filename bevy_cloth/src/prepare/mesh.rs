@@ -26,7 +26,10 @@ pub(super) enum MeshSolver {
         material: ClothVbdMaterial,
         contact_stiffness: f32,
     },
-    TinyNedoV3(ClothVbdMaterial),
+    TinyNedoV3 {
+        material: ClothVbdMaterial,
+        contact_stiffness: f32,
+    },
 }
 
 impl MeshSolver {
@@ -44,13 +47,17 @@ impl MeshSolver {
             }),
             ClothSolver::TinyNedoV3 => {
                 let material = material.ok_or("tinyNeDO requires ClothVbdMaterial")?;
-                if contact_stiffness.is_some() {
-                    return Err("tinyNeDO does not support ClothVbdContact".into());
+                let contact_stiffness = contact_stiffness.unwrap_or(200.0);
+                if !contact_stiffness.is_finite() || contact_stiffness < 0.0 {
+                    return Err("tinyNeDO contact stiffness must be finite and nonnegative".into());
                 }
                 if has_external_friction {
                     return Err("tinyNeDO does not support ClothExternalFriction".into());
                 }
-                Ok(Self::TinyNedoV3(material))
+                Ok(Self::TinyNedoV3 {
+                    material,
+                    contact_stiffness,
+                })
             }
         }
     }
@@ -364,7 +371,10 @@ pub(super) fn prepare_mesh(
                 },
             )
         }
-        MeshSolver::TinyNedoV3(material) => {
+        MeshSolver::TinyNedoV3 {
+            material,
+            contact_stiffness,
+        } => {
             if material.membrane_damping != 0.0 || material.bend_damping != 0.0 {
                 return Err("tinyNeDO requires zero membrane and bend damping".into());
             }
@@ -389,6 +399,7 @@ pub(super) fn prepare_mesh(
                 ConstraintSchedule::TinyNedoV3 {
                     rest,
                     material,
+                    contact_stiffness,
                     graph,
                 },
             )
@@ -597,7 +608,8 @@ mod tests {
         };
         for (result, expected) in [
             (resolve(None, None, false), "ClothVbdMaterial"),
-            (resolve(Some(material), Some(0.0), false), "ClothVbdContact"),
+            (resolve(Some(material), Some(-1.0), false), "contact stiffness"),
+            (resolve(Some(material), Some(f32::NAN), false), "contact stiffness"),
             (resolve(Some(material), None, true), "ClothExternalFriction"),
         ] {
             assert!(result.err().expect("expected rejection").contains(expected));
@@ -679,7 +691,7 @@ mod tests {
             &GlobalTransform::IDENTITY,
             &config,
             &[dynamic],
-            MeshSolver::TinyNedoV3(material),
+            MeshSolver::resolve(ClothSolver::TinyNedoV3, Some(material), Some(0.0), false).unwrap(),
             MeshFeatures::default(),
         )
         .unwrap();

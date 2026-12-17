@@ -87,6 +87,43 @@ impl Patch {
     }
 }
 
+#[test]
+#[ignore = "requires a compute adapter"]
+fn falling_patch_contacts_static_plane() {
+    let mut app = headless::app(DT);
+    let world = app.world_mut();
+    let floor = headless::add_mesh(
+        world,
+        &[
+            Vec3::new(-1.0, -1.0, -0.006),
+            Vec3::new(1.0, -1.0, -0.006),
+            Vec3::new(0.0, 1.0, -0.006),
+        ],
+        &[[0, 1, 2]],
+    );
+    let collider = world.spawn((Mesh3d(floor), bevy_cloth::VbdStaticCollider)).id();
+    let patch = Patch::spawn(world, Vec3::NEG_Z * 9.8, REST[0]);
+    world.get_mut::<Cloth>(patch.entity).unwrap().collision_margin = 0.002;
+    for _ in 0..10 {
+        app.update();
+    }
+    app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    let mut entered_margin = false;
+    for _ in 0..12 {
+        app.update();
+        for p in &patch.sample(&app)[2..] {
+            assert!(p.z >= -0.006001, "crossed surface: {p}");
+            entered_margin |= p.z < -0.00401;
+        }
+    }
+    assert!(entered_margin, "margin must not act as a hard plane");
+    app.world_mut().despawn(collider);
+    for _ in 0..8 {
+        app.update();
+    }
+    assert!(patch.sample(&app)[2].z < -0.007, "stale contact after despawn");
+}
+
 fn first_step_residual(x: [Vec3; 4]) -> f64 {
     let [a, b] = potential::gradient(x, Vec3::ZERO);
     (0.5 * (a.length_squared() + b.length_squared())).sqrt()

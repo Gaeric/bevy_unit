@@ -28,7 +28,10 @@ pub(crate) enum ConstraintBindGroups {
     ColoredGs(ColoredGsBindGroups),
     Jacobi(Option<JacobiBindGroups>),
     Vbd(VbdBindings),
-    TinyNedoV3(Box<super::neural::NeuralCloth>),
+    TinyNedoV3 {
+        neural: Box<super::neural::NeuralCloth>,
+        contacts: Option<bevy::render::render_resource::BindGroup>,
+    },
 }
 
 pub(crate) fn upload_cloths(
@@ -150,20 +153,35 @@ pub(crate) fn upload_cloths(
             ConstraintSchedule::TinyNedoV3 {
                 rest,
                 material,
+                contact_stiffness,
                 graph,
             } => {
-                match super::neural::NeuralCloth::new(
+                let neural = match super::neural::NeuralCloth::new(
                     &device,
                     &cloth_buffers,
                     rest,
                     *material,
+                    *contact_stiffness,
                     graph,
                 ) {
-                    Ok(neural) => ConstraintBindGroups::TinyNedoV3(Box::new(neural)),
+                    Ok(neural) => neural,
                     Err(error) => {
                         warn!(?entity, %error, "tinyNeDO GPU preparation failed");
                         continue;
                     }
+                };
+                let contacts = if *contact_stiffness > 0.0 {
+                    let Some(pipelines) = &vbd_pipelines else {
+                        warn!(?entity, "tinyNeDO contact pipelines unavailable");
+                        continue;
+                    };
+                    Some(pipelines.contact_binding(&device, &cache, &cloth_buffers, &neural.contacts))
+                } else {
+                    None
+                };
+                ConstraintBindGroups::TinyNedoV3 {
+                    neural: Box::new(neural),
+                    contacts,
                 }
             }
             ConstraintSchedule::Vbd {

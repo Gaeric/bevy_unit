@@ -23,7 +23,7 @@ struct Material {
     shear: f32,
     area: f32,
     bend: f32,
-    padding: f32,
+    contact_stiffness: f32,
 };
 
 @group(0) @binding(0) var<uniform> step: StepParams;
@@ -32,8 +32,9 @@ struct Material {
 @group(0) @binding(2) var<storage, read_write> substep_positions: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> velocities: array<vec4<f32>>;
 @group(0) @binding(4) var<uniform> material: Material;
-@group(0) @binding(5) var<storage, read> offsets: array<u32>;
-@group(0) @binding(6) var<storage, read> incidents: array<Incident>;
+// N+1 CSR offsets followed by triples (kind, element, corner).
+@group(0) @binding(5) var<storage, read> topology: array<u32>;
+@group(0) @binding(6) var<storage, read> contacts: array<ContactRecord>;
 @group(0) @binding(7) var<storage, read> membranes: array<Membrane>;
 @group(0) @binding(8) var<storage, read> hinges: array<Hinge>;
 @group(0) @binding(9) var<storage, read_write> grad: array<vec4<f32>>;
@@ -42,6 +43,16 @@ struct Material {
 @group(0) @binding(12) var<storage, read_write> log_scale: array<vec4<f32>>;
 @group(0) @binding(13) var<storage, read> direction: array<vec4<f32>>;
 @group(0) @binding(14) var<storage, read_write> needs_update: atomic<u32>;
+
+// The margin is a soft penalty zone. Only the actual plane is a hard bound.
+fn bound_candidate(i: u32, position: vec3<f32>) -> vec3<f32> {
+    if material.contact_stiffness > 0.0 {
+        let contact = contacts[i].candidate;
+        let gap = normal_gap(contact, position);
+        if gap < 0.0 { return position - gap * contact.normal; }
+    }
+    return position;
+}
 
 @compute @workgroup_size(64)
 fn predict(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -52,7 +63,8 @@ fn predict(@builtin(global_invocation_id) id: vec3<u32>) {
     var y = particle.position;
     if particle.inv_mass > 0.0 {
         y += dt * (velocities[i].xyz + dt * step.gravity.xyz);
-        particles[i].position = y;
+        // Bound the iterate, never the fixed inertial target below.
+        particles[i].position = bound_candidate(i, y);
     }
     substep_positions[i] = vec4<f32>(particle.position, 0.0);
     substep_positions[step.particle_count + i] = vec4<f32>(y, 0.0);
@@ -83,8 +95,18 @@ fn gather_gradient(@builtin(global_invocation_id) id: vec3<u32>) {
     let inertia = (1.0 / particle.inv_mass) / (dt * dt);
     var gradient = inertia * (particle.position - y);
     var force_scale = largest_component(abs(gradient));
-    for (var j = offsets[i]; j < offsets[i + 1u]; j++) {
-        let inc = incidents[j];
+    if material.contact_stiffness > 0.0 {
+        let contact = contacts[i].candidate;
+        let compression = step.collision_margin - normal_gap(contact, particle.position);
+        if compression > 0.0 && any(contact.normal != vec3<f32>(0.0)) {
+            let load = material.contact_stiffness * compression * contact.normal;
+            gradient -= load;
+            force_scale += largest_component(abs(load));
+        }
+    }
+    for (var j = topology[i]; j < topology[i + 1u]; j++) {
+        let base = step.particle_count + 1u + 3u * j;
+        let inc = Incident(topology[base], topology[base + 1u], topology[base + 2u]);
         var block: VbdBlock;
         if inc.kind == 0u {
             let tri = membranes[inc.element];
@@ -130,7 +152,7 @@ fn apply_and_accept(@builtin(global_invocation_id) id: vec3<u32>) {
     var next = particle.position;
     if particle.inv_mass > 0.0 && atomicLoad(&needs_update) != 0u {
         // The scale head wrote exp(next log scale) once. Only slot 0 is promoted below.
-        next += log_scale[2].xyz * direction[i].xyz;
+        next = bound_candidate(i, next + log_scale[2].xyz * direction[i].xyz);
         particles[i].position = next;
     }
     last_grad[i] = grad[i];

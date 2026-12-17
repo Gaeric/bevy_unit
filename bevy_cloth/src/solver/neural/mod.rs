@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-use super::{gpu::ClothBuffers, layout::Particle, tick::record_timed};
+use super::{gpu::ClothBuffers, layout::Particle, tick::record_timed, vbd};
 use network::NeuralNetwork;
 
 // These are the storage records read by physics.wgsl. No VBD color schedule is uploaded.
@@ -115,6 +115,7 @@ impl Kernel {
 }
 
 pub(crate) struct NeuralCloth {
+    pub(super) contacts: bevy::render::render_resource::Buffer,
     network: NeuralNetwork,
     predict: Kernel,
     clear_activity: Kernel,
@@ -130,6 +131,7 @@ impl NeuralCloth {
         cloth: &ClothBuffers,
         rest: &VbdRestData,
         material: ClothVbdMaterial,
+        contact_stiffness: f32,
         graph: &TinyNedoGraph,
     ) -> Result<Self, String> {
         let n = graph.cluster_id.len();
@@ -157,10 +159,11 @@ impl NeuralCloth {
         let storage_limit = limits
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size);
+        let contact_count = if contact_stiffness > 0.0 { n as u32 } else { 0 };
         let sizes = [
             cloth.previous_positions.size(),
-            4 * rest.offsets.len() as u64,
-            12 * rest.incidents.len().max(1) as u64,
+            u64::from(contact_count.max(1)) * vbd::CONTACT_STRIDE,
+            4 * rest.offsets.len() as u64 + 12 * rest.incidents.len() as u64,
             size_of::<Membrane>() as u64 * rest.membranes.len().max(1) as u64,
             size_of::<Hinge>() as u64 * rest.hinges.len().max(1) as u64,
         ];
@@ -181,6 +184,7 @@ impl NeuralCloth {
             return Err("tinyNeDO physics exceeds device buffer binding or dispatch limits".into());
         }
 
+        let contacts = vbd::contact_records(device, contact_count);
         let device = device.wgpu_device();
         let network = NeuralNetwork::new(device, graph)?;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -191,19 +195,24 @@ impl NeuralCloth {
             |entry: &str, buffers: &[(u32, &Buffer)]| Kernel::new(device, &module, entry, buffers);
         let material = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("tinyNeDO material"),
-            contents: bytemuck::bytes_of(&[material.shear, material.area, material.bend, 0.0]),
+            contents: bytemuck::bytes_of(&[
+                material.shear,
+                material.area,
+                material.bend,
+                contact_stiffness,
+            ]),
             usage: BufferUsages::UNIFORM,
         });
-        let offsets = storage_array(device, "tinyNeDO incident offsets", &rest.offsets);
-        let incidents: Vec<_> = rest
-            .incidents
-            .iter()
-            .map(|&entry| match entry {
+        // Pack CSR into one binding to leave room for contacts on eight-buffer devices.
+        let mut topology = Vec::with_capacity(rest.offsets.len() + 3 * rest.incidents.len());
+        topology.extend_from_slice(&rest.offsets);
+        for &entry in &rest.incidents {
+            topology.extend(match entry {
                 VbdIncident::Membrane { element, corner } => [0, element, corner],
                 VbdIncident::Hinge { element, corner } => [1, element, corner],
-            })
-            .collect();
-        let incidents = storage_array(device, "tinyNeDO incidents", &incidents);
+            });
+        }
+        let topology = storage_array(device, "tinyNeDO topology", &topology);
         let membranes: Vec<_> = rest
             .membranes
             .iter()
@@ -236,6 +245,8 @@ impl NeuralCloth {
                 (1, &cloth.particles),
                 (2, &cloth.previous_positions),
                 (3, &cloth.velocities),
+                (4, &material),
+                (6, &contacts),
             ],
         );
         let clear_activity = stage("clear_activity", &[(14, &activity)]);
@@ -246,8 +257,8 @@ impl NeuralCloth {
                 (1, &cloth.particles),
                 (2, &cloth.previous_positions),
                 (4, &material),
-                (5, &offsets),
-                (6, &incidents),
+                (5, &topology),
+                (6, &contacts),
                 (7, &membranes),
                 (8, &hinges),
                 (9, &network.grad),
@@ -259,6 +270,8 @@ impl NeuralCloth {
             &[
                 (0, &cloth.step_params),
                 (1, &cloth.particles),
+                (4, &material),
+                (6, &contacts),
                 (9, &network.grad),
                 (10, &network.last_grad),
                 (11, &network.last_update),
@@ -277,6 +290,7 @@ impl NeuralCloth {
             ],
         );
         Ok(Self {
+            contacts,
             network,
             predict,
             clear_activity,
