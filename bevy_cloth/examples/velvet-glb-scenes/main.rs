@@ -325,7 +325,7 @@ fn check_scene_ready(
         ClothSolver::ColoredGs => &["xpbd solve_stretch", "xpbd solve_bending"],
         ClothSolver::Jacobi => &["solve_stretch_jacobi", "solve_bend_jacobi", "apply_jacobi"],
         // Neural pipelines are built directly on the device, outside PipelineCache.
-        ClothSolver::TinyNedoV3 => &["stabilize_contact"],
+        ClothSolver::TinyNedoV3 => &["reset_vbd_contacts", "gather_vbd_contacts"],
         ClothSolver::Vbd => &[
             "predict_vbd",
             "solve_vbd_color",

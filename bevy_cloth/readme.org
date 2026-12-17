@@ -168,8 +168,9 @@
    分项会干扰执行，不能用分项之和代替不带 =--stages= 的基线。无 pass 内时间戳或容量不足只报整 tick。
 ** 静态网格法向接触
    给静止的 =Mesh3d= 实体加 =VbdStaticCollider=（自动添加 =MeshCollider=），并与布料使用相同的 =CollisionGroup=，默认组为 0。
-   不给 tinyNeDO 布料加 =ClothVbdContact=：这里不是刚度惩罚项。每个子步在最后一轮网络更新后，依次对已就绪的静态碰撞体做 BVH 法向投影，
-   沿用 =Cloth::collision_margin= 和 =double_sided=，跳过硬挂点，再用修正后的位置重建速度。只做离散接触，不支持运动或蒙皮碰撞体。
+   默认法向刚度 200 N/m；可用 =ClothVbdContact { stiffness }= 覆盖，零关闭。每子步预测前用 VBD 的 BVH 查询，给自由点保留最近的一个静态接触平面，沿用 =double_sided=。
+   每轮用当前有符号间隙计算 =collision_margin= 内的法向惩罚梯度。预测和网络更新只在穿过平面时截断，不改惯性目标，历史记录截断后的实际更新。
+   不支持 CCD、运动或蒙皮碰撞体。曲面、大位移和多面接触时平面近似可能失效；初始深穿透的修正仍会进入速度。
    运行 =cargo run -p bevy_cloth --example velvet-glb-scenes=，在 Attach 场景选 =tinyNeDO v3=。等 =Paused, tick 0= 后按 Space 播放，
    从侧面看四角是否固定、布面接触静止球后是否穿过球面或持续抖动。也可切到 Collision 单步观察挂布贴球；球与 VBD 一样固定在 z=-0.5 m。
    这是 Bevy 网格碰撞的视觉检查，不是上游轨迹对照。

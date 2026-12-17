@@ -246,8 +246,8 @@ pub(super) fn spawn_scene(
                 membrane_damping: 0.0,
                 bend_damping: 0.0,
             });
+            cloth.insert(ClothVbdContact { stiffness: 200.0 });
             if solver == ClothSolver::Vbd {
-                cloth.insert(ClothVbdContact { stiffness: 200.0 });
                 (vbd_options.friction, vbd_options.self_contact)
             } else {
                 (false, false)
