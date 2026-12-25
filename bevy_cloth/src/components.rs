@@ -85,6 +85,27 @@ impl ClothVbdMaterial {
     }
 }
 
+/// Tension-only reinforcement families, read once when adding a VBD cloth.
+/// Families add independently to the membrane, including overlapping directions.
+#[derive(Component, Clone, Debug, Default)]
+pub struct ClothVbdFibers(pub Vec<VbdFiber>);
+
+#[derive(Clone, Debug)]
+pub struct VbdFiber {
+    pub direction: FiberDirection,
+    /// Positive, finite tensile stiffness per unit width in N/m.
+    pub stiffness: f32,
+}
+
+/// Mesh-local rest vectors, projected onto each rest triangle before world scaling.
+/// Sign and magnitude do not matter. A zero or normal direction is invalid.
+#[derive(Clone, Debug)]
+pub enum FiberDirection {
+    Uniform(Vec3),
+    /// One direction per source triangle in index order, including skipped faces.
+    PerTriangle(Vec<Vec3>),
+}
+
 /// Optional Hookean springs, read once when adding a VBD cloth.
 #[derive(Component, Clone, Debug, Default)]
 pub struct ClothVbdSprings {

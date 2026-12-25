@@ -5,6 +5,8 @@ import super::vbd::energy::soft_attachment::evaluate_soft_attachment;
 @if(VBD_SPRINGS)
 import super::vbd::energy::spring::evaluate_vbd_spring;
 import super::vbd::energy::membrane::evaluate_vbd_membrane;
+@if(VBD_FIBERS)
+import super::vbd::energy::fiber::evaluate_vbd_fiber;
 import super::vbd::energy::bending::evaluate_vbd_hinge;
 import super::vbd::energy::contact::accumulate_vbd_contact;
 import super::super::collision::bvh_query::{closest_hit_with_hint, QUERY_OK, INVALID_TRIANGLE};
@@ -52,11 +54,12 @@ struct Material {
     contact_stiffness: f32,
     membrane_damping: f32,
     bend_damping: f32,
-    padding: vec2<f32>,
+    fiber_offset: u32,
+    fiber_count: u32,
 };
 
 @group(0) @binding(6) var<uniform> material: Material;
-// CSR offsets (particle_count + 1), followed by the colored vertex list.
+// CSR offsets, colored vertices, then optional (g1, g2, area*k) triples as f32 bits.
 @group(0) @binding(7) var<storage, read> vertex_schedule: array<u32>;
 @group(0) @binding(9) var<storage, read> incidents: array<Incident>;
 @group(0) @binding(10) var<storage, read> membranes: array<Membrane>;
@@ -235,6 +238,17 @@ fn solve_vbd_color(@builtin(global_invocation_id) invocation: vec3<u32>) {
             );
             total.force += block.force;
             total.hessian += block.hessian;
+            @if(VBD_FIBERS) for (var j = 0u; j < material.fiber_count; j += 1u) {
+                let base = material.fiber_offset + 3u * (incident.element * material.fiber_count + j);
+                let fiber = evaluate_vbd_fiber(
+                    x, incident.corner,
+                    bitcast<f32>(vertex_schedule[base]),
+                    bitcast<f32>(vertex_schedule[base + 1u]),
+                    bitcast<f32>(vertex_schedule[base + 2u]),
+                );
+                total.force += fiber.force;
+                total.hessian += fiber.hessian;
+            }
         } else if incident.kind == 1u {
             let hinge = hinges[incident.element];
             let ids = hinge.particles;

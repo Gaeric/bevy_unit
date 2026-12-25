@@ -104,19 +104,24 @@ pub(crate) struct VbdContactPipelines<'a> {
     pub gather_skinned: &'a ComputePipeline,
 }
 
+struct SolvePipelines {
+    layout: BindGroupLayoutDescriptor,
+    base: CachedComputePipelineId,
+    reinforced: CachedComputePipelineId,
+}
+
 #[derive(Resource)]
 pub(crate) struct VbdPipelines {
     predict_layout: BindGroupLayoutDescriptor,
-    solve_layout: BindGroupLayoutDescriptor,
-    solve_color: CachedComputePipelineId,
-    spring_solve: Option<(BindGroupLayoutDescriptor, CachedComputePipelineId)>,
+    solve: SolvePipelines,
+    spring_solve: Option<SolvePipelines>,
     contact_layout: BindGroupLayoutDescriptor,
     pub predict: CachedComputePipelineId,
     pub reset_contacts: CachedComputePipelineId,
     pub gather_contacts: CachedComputePipelineId,
     pub gather_skinned_contacts: CachedComputePipelineId,
     // Keep imported WESL modules resident for the lifetime of the pipelines.
-    _energy_shaders: [Handle<Shader>; 7],
+    _energy_shaders: [Handle<Shader>; 8],
 }
 
 pub(crate) fn init_vbd_pipelines(
@@ -192,6 +197,35 @@ pub(crate) fn init_vbd_pipelines(
             ..default()
         })
     };
+    let queue_solve = |layout: BindGroupLayoutDescriptor, springs: bool| {
+        let variant = |label: &'static str, fibers: bool| {
+            let mut shader_defs = Vec::new();
+            if springs {
+                shader_defs.push("VBD_SPRINGS".into());
+            }
+            if fibers {
+                shader_defs.push("VBD_FIBERS".into());
+            }
+            cache.queue_compute_pipeline(ComputePipelineDescriptor {
+                label: Some(label.into()),
+                layout: vec![layout.clone()],
+                shader: shader.clone(),
+                shader_defs,
+                entry_point: Some("solve_vbd_color".into()),
+                ..default()
+            })
+        };
+        let (base, reinforced) = if springs {
+            ("solve_vbd_color_springs", "solve_vbd_color_springs_fibers")
+        } else {
+            ("solve_vbd_color", "solve_vbd_color_fibers")
+        };
+        SolvePipelines {
+            base: variant(base, false),
+            reinforced: variant(reinforced, true),
+            layout,
+        }
+    };
     // Keep the seven-storage-buffer layout and shader for cloths without springs.
     let spring_solve = (device.limits().max_storage_buffers_per_shader_stage >= 8).then(|| {
         let mut layout = solve_layout.clone();
@@ -201,20 +235,12 @@ pub(crate) fn init_vbd_pipelines(
             ((13, read_storage(size_of::<RestSpring>() as u64)),),
         );
         layout.entries.extend_from_slice(&extra);
-        let pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor {
-            label: Some("solve_vbd_color_springs".into()),
-            layout: vec![layout.clone()],
-            shader: shader.clone(),
-            shader_defs: vec!["VBD_SPRINGS".into()],
-            entry_point: Some("solve_vbd_color".into()),
-            ..default()
-        });
-        (layout, pipeline)
+        queue_solve(layout, true)
     });
     commands.insert_resource(VbdPipelines {
+        solve: queue_solve(solve_layout, false),
         spring_solve,
         predict: queue("predict_vbd", vec![predict_layout.clone()]),
-        solve_color: queue("solve_vbd_color", vec![solve_layout.clone()]),
         reset_contacts: queue("reset_vbd_contacts", vec![contact_layout.clone()]),
         gather_contacts: queue(
             "gather_vbd_contacts",
@@ -225,7 +251,6 @@ pub(crate) fn init_vbd_pipelines(
             vec![contact_layout.clone(), collider_layout.collider.clone()],
         ),
         predict_layout,
-        solve_layout,
         contact_layout,
         _energy_shaders: [
             load_embedded_asset!(asset_server.as_ref(), "vbd_energy.wesl"),
@@ -233,6 +258,7 @@ pub(crate) fn init_vbd_pipelines(
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/spring.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/soft_attachment.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/membrane.wesl"),
+            load_embedded_asset!(asset_server.as_ref(), "vbd/energy/fiber.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/bending.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/contact.wesl"),
         ],
@@ -259,10 +285,15 @@ impl VbdBindings {
             return Err("VBD springs require eight compute storage bindings");
         }
         let particle_count = u64::from(step.particle_count);
+        let schedule_words =
+            rest.offsets.len() as u64 + rest.vertices.len() as u64 + 3 * rest.fibers.len() as u64;
+        if schedule_words > u64::from(u32::MAX) {
+            return Err("VBD vertex schedule and fiber data exceed u32 indexing");
+        }
         let largest_storage = [
             rest.springs.len() as u64 * size_of::<RestSpring>() as u64,
             particle_count * 32 + u64::from(rest.soft_count) * 16, // x_n, y, soft targets
-            (rest.offsets.len() as u64 + rest.vertices.len() as u64) * 4,
+            schedule_words * 4,
             if contact_stiffness > 0.0 && !rest.colors.is_empty() {
                 particle_count * CONTACT_STRIDE
             } else {
@@ -312,14 +343,19 @@ impl VbdBindings {
                 cloth.velocities.as_entire_binding(),
             )),
         );
-        let (solve_layout, solve_pipeline) = if rest.springs.is_empty() {
-            (&pipelines.solve_layout, pipelines.solve_color)
+        let variants = if rest.springs.is_empty() {
+            &pipelines.solve
         } else {
-            let (layout, pipeline) = pipelines
+            pipelines
                 .spring_solve
                 .as_ref()
-                .expect("spring binding support checked before upload");
-            (layout, *pipeline)
+                .expect("spring binding support checked before upload")
+        };
+        let solve_layout = &variants.layout;
+        let solve_pipeline = if rest.fibers.is_empty() {
+            variants.base
+        } else {
+            variants.reinforced
         };
         let range_stride = constraint_range_param_stride(device);
         let mut contacts = None;
@@ -342,24 +378,35 @@ impl VbdBindings {
                 &pack_constraint_range_params(&rest.colors, range_stride as usize),
                 BufferUsages::UNIFORM,
             );
+            // The last two material words index the read-only tail of binding 7.
+            let fiber_offset = (rest.offsets.len() + rest.vertices.len()) as u32;
+            let fiber_count = rest
+                .fibers
+                .len()
+                .checked_div(rest.membranes.len())
+                .unwrap_or(0);
             let material = upload(
                 "vbd material",
                 bytemuck::bytes_of(&[
-                    material.shear,
-                    material.area,
-                    material.bend,
-                    contact_stiffness,
-                    material.membrane_damping,
-                    material.bend_damping,
-                    0.0,
-                    0.0,
+                    material.shear.to_bits(),
+                    material.area.to_bits(),
+                    material.bend.to_bits(),
+                    contact_stiffness.to_bits(),
+                    material.membrane_damping.to_bits(),
+                    material.bend_damping.to_bits(),
+                    fiber_offset,
+                    fiber_count as u32,
                 ]),
                 BufferUsages::UNIFORM,
             );
             let vertex_schedule = upload_array(
                 device,
-                "vbd incident offsets and colored vertices",
-                rest.offsets.iter().chain(&rest.vertices).copied(),
+                "vbd incident offsets, colored vertices and fibers",
+                rest.offsets
+                    .iter()
+                    .chain(&rest.vertices)
+                    .copied()
+                    .chain(rest.fibers.iter().flatten().map(|x| x.to_bits())),
             );
             let incidents = upload_array(
                 device,

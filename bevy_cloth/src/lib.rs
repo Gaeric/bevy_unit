@@ -14,8 +14,9 @@ pub mod reference;
 
 pub use components::{
     Cloth, ClothDynamicAttachments, ClothExternalFriction, ClothLongRangeAttachments,
-    ClothSelfCollision, ClothSolver, ClothStepSettings, ClothUniformMass, ClothVbdContact,
-    ClothVbdMaterial, ClothVbdSprings, CollisionGroup, DynamicAttachment, FixedAttachment,
-    ClothSoftAttachments, MeshCollider, SoftAttachment, VbdSpring, VbdStaticCollider,
+    ClothSelfCollision, ClothSoftAttachments, ClothSolver, ClothStepSettings, ClothUniformMass,
+    ClothVbdContact, ClothVbdFibers, ClothVbdMaterial, ClothVbdSprings, CollisionGroup,
+    DynamicAttachment, FiberDirection, FixedAttachment, MeshCollider, SoftAttachment, VbdFiber,
+    VbdSpring, VbdStaticCollider,
 };
 pub use plugin::ClothPlugin;

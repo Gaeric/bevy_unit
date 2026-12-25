@@ -25,8 +25,9 @@ use bevy::{
 };
 use bevy_cloth::{
     Cloth, ClothDynamicAttachments, ClothExternalFriction, ClothPlugin, ClothSelfCollision,
-    ClothSolver, ClothStepSettings, ClothUniformMass, ClothVbdContact, ClothVbdMaterial,
-    ClothVbdSprings, CollisionGroup, DynamicAttachment, FixedAttachment, VbdSpring, VbdStaticCollider,
+    ClothSolver, ClothStepSettings, ClothUniformMass, ClothVbdContact, ClothVbdFibers,
+    ClothVbdMaterial, ClothVbdSprings, CollisionGroup, DynamicAttachment, FiberDirection,
+    FixedAttachment, VbdFiber, VbdSpring, VbdStaticCollider,
 };
 use std::{
     thread,
@@ -117,6 +118,21 @@ fn main() {
         },
         2,
     );
+    let fiber_cases = spawn_fiber_cases(world, supports_springs);
+    // Two triangles of one square. Only the upper horizontal edge is reinforced.
+    let (patch, fiber_patch) = spawn_case(
+        world,
+        &[Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::X + Vec3::Y],
+        &[0, 1, 2, 2, 1, 3],
+        &[(0, Vec3::ZERO), (2, Vec3::Y)],
+        64.0 * Vec3::X,
+        default(),
+        1,
+    );
+    world.entity_mut(patch).insert(ClothVbdFibers(vec![VbdFiber {
+        direction: FiberDirection::PerTriangle(vec![Vec3::Y, Vec3::X]),
+        stiffness: 512.0,
+    }]));
     let spring_cases = if supports_springs {
         spawn_spring_cases(world)
     } else {
@@ -405,7 +421,13 @@ fn main() {
     );
     // k = m/h²: each free point moves halfway from its predictor to the target.
     check(&app, "soft targets", &soft_mesh, &[2.0 * Vec3::X, 2.0 * Vec3::X, Vec3::Y]);
-    for (label, mesh, expected) in &spring_cases {
+    check(
+        &app,
+        "per-triangle fibers",
+        &fiber_patch,
+        &[Vec3::ZERO, 1.25 * Vec3::X, Vec3::Y, 1.125 * Vec3::X + Vec3::Y],
+    );
+    for (label, mesh, expected) in fiber_cases.iter().chain(&spring_cases) {
         check(&app, label, mesh, expected);
     }
     // The predictor at x=1.25 is outside the 7/16 clearance of the pin at x=3/4.
@@ -535,6 +557,94 @@ fn main() {
 }
 
 // One sweep tests the local blocks at the prediction, not final equilibrium.
+fn spawn_fiber_cases(
+    world: &mut World,
+    supports_springs: bool,
+) -> Vec<(&'static str, Handle<Mesh>, [Vec3; 3])> {
+    let mut cases = Vec::new();
+    let triangle = [Vec3::ZERO, Vec3::X, Vec3::Y];
+    let along = |direction, stiffness| VbdFiber {
+        direction: FiberDirection::Uniform(direction),
+        stiffness,
+    };
+    // Along X the membrane contributes 192. The active fiber adds A0*k = 64.
+    for (label, direction, gravity, expected) in [
+        ("fiber tension", Vec3::X, 64.0, 1.125),
+        ("fiber compression", Vec3::X, -64.0, 6.0 / 7.0),
+        ("fiber perpendicular", Vec3::Y, 64.0, 8.0 / 7.0),
+    ] {
+        let (entity, mesh) = spawn_case(
+            world,
+            &triangle,
+            &[0, 1, 2],
+            &[(0, Vec3::ZERO), (2, Vec3::Y)],
+            Vec3::X * gravity,
+            ClothVbdMaterial {
+                shear: 128.0,
+                area: 128.0,
+                ..default()
+            },
+            1,
+        );
+        world
+            .entity_mut(entity)
+            .insert(ClothVbdFibers(vec![along(direction, 128.0)]));
+        cases.push((label, mesh, [Vec3::ZERO, expected * Vec3::X, Vec3::Y]));
+    }
+
+    // Move both pins after measuring rest. Both stretches are 2, so each
+    // transverse stiffness is half its axial value. F=(256,128), Hxy=0,
+    // Hxx=256+256+64, Hyy=256+128+128. Check one Newton update, not equilibrium.
+    let (entity, mesh) = spawn_case(
+        world,
+        &triangle,
+        &[0, 1, 2],
+        &[(1, 2.0 * Vec3::X), (2, 2.0 * Vec3::Y)],
+        Vec3::ZERO,
+        default(),
+        1,
+    );
+    world.entity_mut(entity).insert(ClothVbdFibers(vec![
+        along(Vec3::X, 512.0),
+        VbdFiber {
+            direction: FiberDirection::PerTriangle(vec![-Vec3::Y]),
+            stiffness: 256.0,
+        },
+    ]));
+    let expected = [
+        Vec3::new(4.0 / 9.0, 0.25, 0.0),
+        2.0 * Vec3::X,
+        2.0 * Vec3::Y,
+    ];
+    cases.push(("crossed fibers", mesh, expected));
+
+    if supports_springs {
+        let (entity, mesh) = spawn_case(
+            world,
+            &triangle,
+            &[0, 1, 2],
+            &[(0, Vec3::ZERO), (2, Vec3::Y)],
+            64.0 * Vec3::X,
+            default(),
+            1,
+        );
+        world.entity_mut(entity).insert((
+            ClothVbdFibers(vec![along(Vec3::X, 256.0)]),
+            ClothVbdSprings {
+                extra: vec![VbdSpring {
+                    particles: [0, 1],
+                    stiffness: 128.0,
+                    rest_length: None,
+                }],
+                ..default()
+            },
+        ));
+        let expected = [Vec3::ZERO, 1.125 * Vec3::X, Vec3::Y];
+        cases.push(("spring and fiber", mesh, expected));
+    }
+    cases
+}
+
 fn spawn_spring_cases(world: &mut World) -> Vec<(&'static str, Handle<Mesh>, [Vec3; 3])> {
     let triangle = [Vec3::ZERO, Vec3::X, Vec3::Y];
     let mut cases = Vec::new();
@@ -630,7 +740,9 @@ fn pipelines_ready(app: &App) -> bool {
         })
     };
     let supports_springs = world.resource::<RenderDevice>().limits().max_storage_buffers_per_shader_stage >= 8;
-    if supports_springs && !available("solve_vbd_color_springs") {
+    if supports_springs
+        && !(available("solve_vbd_color_springs") && available("solve_vbd_color_springs_fibers"))
+    {
         return false;
     }
     let supports_wide_cache = supports_springs
@@ -644,6 +756,7 @@ fn pipelines_ready(app: &App) -> bool {
     wide_ready && [
         "predict_vbd",
         "solve_vbd_color",
+        "solve_vbd_color_fibers",
         "reset_vbd_contacts",
         "gather_vbd_contacts",
         "gather_vbd_skinned_contacts",

@@ -242,6 +242,18 @@
    与 =Cloth= 同时添加 =ClothSoftAttachments(vec![SoftAttachment { particle: 0, target: Some(joint), position: Vec3::ZERO, stiffness: 256.0 }])=。
    =position= 是目标局部点，=target: None= 时为固定世界点。目标无效沿用上次有效位置，首次缺失则用静止位置。每帧采样一次，不向目标反馈力。
    每个自由粒子最多一个软挂点，不与硬挂点重叠。刚度为正有限值（N/m）。执行 =vbd-cloth= 检查固定和移动目标。
+** VBD 纤维增强
+   添加 =Cloth= 时可与 =ClothVbdMaterial= 一起提供多组仅受拉纤维，例如：
+   #+begin_src rust
+     ClothVbdFibers(vec![VbdFiber {
+         direction: FiberDirection::Uniform(Vec3::X),
+         stiffness: 128.0,
+     }])
+   #+end_src
+   - 方向是静止 Mesh 局部向量，与 UV 无关。也可用 =FiberDirection::PerTriangle(directions)= ，按原三角形顺序每面一个 Vec3（退化面仍占位）。
+   - 先投影到局部静止三角形，再按挂点应用前的世界静止长度归一化。有效面上的方向必须有限、非零且不接近面法线。正反方向等价，重复配置会累加。
+   - 每面每组能量 =0.5 × 静止面积 × 刚度 × max(伸长比 - 1, 0)²= 。刚度为正有限值（N/m）。纤维随材料变形，不抵抗压缩，也不独立约束经纬夹角。
+   - 复用三角形关联、着色和顶点求解，不新增存储绑定。运行 =vbd-cloth= 检查拉伸、松弛、逐面方向、交叉纤维及膜和弹簧叠加。
 * 动态硬挂点
   添加 =Cloth= 时可在同一布料实体上一起添加：
   #+begin_src rust

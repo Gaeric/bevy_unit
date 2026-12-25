@@ -299,6 +299,7 @@ fn apply_area_weighted_mass(
 pub(super) struct MeshFeatures<'a> {
     pub uniform_mass: bool,
     pub springs: Option<&'a ClothVbdSprings>,
+    pub fibers: Option<&'a crate::ClothVbdFibers>,
     pub soft: Option<&'a crate::ClothSoftAttachments>,
     pub long_range: Option<ClothLongRangeAttachments>,
     pub self_collision: Option<ClothSelfCollision>,
@@ -314,12 +315,16 @@ pub(super) fn prepare_mesh(
     MeshFeatures {
         uniform_mass,
         springs,
+        fibers,
         soft,
         long_range,
         self_collision,
     }: MeshFeatures<'_>,
 ) -> Result<PreparedCloth, String> {
     let solver = solver.into();
+    if fibers.is_some() && !matches!(solver, MeshSolver::Vbd { .. }) {
+        return Err("ClothVbdFibers requires ClothSolver::Vbd".into());
+    }
     if springs.is_some() && !matches!(solver, MeshSolver::Vbd { .. }) {
         return Err("ClothVbdSprings requires ClothSolver::Vbd".into());
     }
@@ -376,6 +381,7 @@ pub(super) fn prepare_mesh(
                 material,
                 springs,
                 soft.map_or(&[], |pins| pins.0.as_slice()),
+                fibers.map(|families| (families.0.as_slice(), positions)),
             )?;
             (
                 Vec::new(),

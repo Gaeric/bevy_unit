@@ -4,7 +4,7 @@ use bevy::math::{DVec3, Vec3};
 use std::collections::BTreeSet;
 
 use crate::{
-    components::{ClothVbdMaterial, ClothVbdSprings},
+    components::{ClothVbdMaterial, ClothVbdSprings, FiberDirection, VbdFiber},
     solver::layout::Particle,
 };
 
@@ -49,6 +49,8 @@ pub(crate) enum VbdIncident {
 #[derive(Clone, Debug)]
 pub(crate) struct VbdRestData {
     pub membranes: Vec<VbdMembrane>,
+    /// Triangle-major: [directional derivatives of N1 and N2, rest_area * k].
+    pub fibers: Vec<[f32; 3]>,
     pub hinges: Vec<VbdHinge>,
     pub springs: Vec<RestSpring>,
     pub soft_count: u32,
@@ -69,7 +71,7 @@ impl VbdRestData {
         anchors: &BTreeSet<u32>,
         material: ClothVbdMaterial,
     ) -> Result<Self, String> {
-        Self::with_elements(particles, indices, anchors, material, None, &[])
+        Self::with_elements(particles, indices, anchors, material, None, &[], None)
     }
 
     pub(super) fn with_elements(
@@ -79,6 +81,7 @@ impl VbdRestData {
         material: ClothVbdMaterial,
         settings: Option<&ClothVbdSprings>,
         soft: &[crate::SoftAttachment],
+        fiber_input: Option<(&[VbdFiber], &[[f32; 3]])>,
     ) -> Result<Self, String> {
         let mut seen = BTreeSet::new();
         for pin in soft {
@@ -97,13 +100,36 @@ impl VbdRestData {
             return Err("VBD rest positions must be finite in world space".into());
         }
         u32::try_from(particles.len()).map_err(|_| "VBD particle count exceeds u32")?;
+        let (families, local) = fiber_input.unwrap_or_default();
+        for (i, family) in families.iter().enumerate() {
+            if !family.stiffness.is_finite() || family.stiffness <= 0.0 {
+                return Err(format!("VBD fiber {i} needs positive finite stiffness"));
+            }
+            if let FiberDirection::PerTriangle(directions) = &family.direction
+                && directions.len() != indices.len() / 3
+            {
+                return Err(format!("VBD fiber {i} needs one direction per triangle"));
+            }
+        }
         let mut membranes = Vec::new();
-        if material.has_membrane() {
-            for triangle in indices.chunks_exact(3) {
+        let mut fibers = Vec::new();
+        if material.has_membrane() || !families.is_empty() {
+            for (face, triangle) in indices.chunks_exact(3).enumerate() {
                 let ids = [triangle[0], triangle[1], triangle[2]];
-                if let Some(membrane) = prepare_membrane(particles, ids)? {
-                    membranes.push(membrane);
+                let Some(membrane) = prepare_membrane(particles, ids)? else {
+                    continue;
+                };
+                for (i, family) in families.iter().enumerate() {
+                    let direction = match &family.direction {
+                        FiberDirection::Uniform(direction) => *direction,
+                        FiberDirection::PerTriangle(directions) => directions[face],
+                    };
+                    let fiber =
+                        prepare_fiber(local, particles, &membrane, direction, family.stiffness)
+                            .map_err(|error| format!("VBD fiber {i}, triangle {face}: {error}"))?;
+                    fibers.push(fiber);
                 }
+                membranes.push(membrane);
             }
         }
 
@@ -135,6 +161,7 @@ impl VbdRestData {
         let mut data = Self {
             soft_count: soft.len() as u32,
             membranes,
+            fibers,
             hinges,
             springs,
             offsets,
@@ -256,6 +283,39 @@ fn prepare_springs(
         }
     }
     Ok(springs)
+}
+
+/// Express the projected local direction in the edge basis. The same coefficients
+/// transport it through the full rest transform, including nonuniform scaling.
+fn prepare_fiber(
+    local: &[[f32; 3]],
+    particles: &[Particle],
+    triangle: &VbdMembrane,
+    direction: Vec3,
+    stiffness: f32,
+) -> Result<[f32; 3], &'static str> {
+    let ids = triangle.particles;
+    let [a, b, c] = ids.map(|id| Vec3::from_array(local[id as usize]).as_dvec3());
+    let ab = b - a;
+    let ac = c - a;
+    let normal = ab.cross(ac).try_normalize().ok_or("invalid local face")?;
+    let d = direction.as_dvec3();
+    let tangent = d - normal * d.dot(normal);
+    if !d.is_finite() || tangent.length_squared() <= 1e-12 * d.length_squared() {
+        return Err("direction needs a finite nonzero tangent projection");
+    }
+    // Solve tangent = u*ab + v*ac. The common area divisor cancels below.
+    let u = tangent.cross(ac).dot(normal);
+    let v = ab.cross(tangent).dot(normal);
+    let [x0, x1, x2] = ids.map(|id| rest_position(particles, id));
+    let length = (u * (x1 - x0) + v * (x2 - x0)).length();
+    let g1 = (u / length) as f32;
+    let g2 = (v / length) as f32;
+    let weight = triangle.rest_area * stiffness;
+    if !g1.is_finite() || !g2.is_finite() || !weight.is_finite() || weight <= 0.0 {
+        return Err("rest coefficients exceed f32 range");
+    }
+    Ok([g1, g2, weight])
 }
 
 fn prepare_membrane(particles: &[Particle], ids: [u32; 3]) -> Result<Option<VbdMembrane>, String> {
@@ -391,6 +451,66 @@ mod tests {
     }
 
     #[test]
+    fn fibers_use_original_face_order_and_world_rest_lengths_without_extra_incidents() {
+        let local = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        // Local X maps to 2Y, local Y to 3Z, plus translation.
+        let points = particles(&[[5., 1., 2.], [5., 3., 2.], [5., 1., 5.]]);
+        let families = [
+            VbdFiber {
+                direction: FiberDirection::Uniform(Vec3::new(1., 1., 7.)),
+                stiffness: 10.,
+            },
+            VbdFiber {
+                direction: FiberDirection::PerTriangle(vec![Vec3::Y, -Vec3::X]),
+                stiffness: 20.,
+            },
+        ];
+        let rest = VbdRestData::with_elements(
+            &points,
+            &[0, 0, 1, 2, 0, 1],
+            &BTreeSet::new(),
+            ClothVbdMaterial::default(),
+            None,
+            &[],
+            Some((&families, &local)),
+        )
+        .unwrap();
+        assert_eq!(rest.incidents.len(), 3);
+        assert_eq!(rest.colors.len(), 3);
+        assert_eq!(rest.fibers.len(), 2);
+        // With corner 2 as origin, the two edges are -3Z and 2Y-3Z.
+        let [g1, g2, weight] = rest.fibers[0];
+        close(g1, -2.0 / 13_f32.sqrt());
+        close(g2, 1.0 / 13_f32.sqrt());
+        close(weight, 30.0);
+        assert_eq!(rest.fibers[1], [0.5, -0.5, 60.0]);
+    }
+
+    #[test]
+    fn fibers_reject_invalid_directions_counts_and_stiffness() {
+        let local = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        let invalid = |direction, stiffness| {
+            VbdRestData::with_elements(
+                &particles(&local),
+                &[0, 1, 2],
+                &BTreeSet::new(),
+                ELASTIC,
+                None,
+                &[],
+                Some((&[VbdFiber { direction, stiffness }], &local)),
+            )
+            .is_err()
+        };
+        for d in [Vec3::ZERO, Vec3::Z, Vec3::NAN] {
+            assert!(invalid(FiberDirection::Uniform(d), 1.0));
+        }
+        assert!(invalid(FiberDirection::PerTriangle(vec![]), 1.0));
+        for k in [0.0, -1.0, f32::INFINITY, f32::NAN] {
+            assert!(invalid(FiberDirection::Uniform(Vec3::X), k));
+        }
+    }
+
+    #[test]
     fn membrane_recovers_an_orthonormal_frame_from_skewed_world_edges() {
         // Translated and rotated rest triangle, with tangent edges (2,0) and (1,3).
         let points = particles(&[[5.0, -3.0, 4.0], [5.0, -1.0, 4.0], [5.0, -2.0, 7.0]]);
@@ -440,6 +560,7 @@ mod tests {
             },
             Some(&settings),
             &[],
+            None,
         )
         .unwrap();
         assert_eq!(data.membranes.len(), 2);
