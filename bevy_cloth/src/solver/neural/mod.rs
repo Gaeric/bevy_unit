@@ -212,6 +212,7 @@ impl NeuralCloth {
             topology.extend(match entry {
                 VbdIncident::Membrane { element, corner } => [0, element, corner],
                 VbdIncident::Hinge { element, corner } => [1, element, corner],
+                VbdIncident::Spring { .. } => return Err("tinyNeDO does not support springs".into()),
             });
         }
         let topology = storage_array(device, "tinyNeDO topology", &topology);

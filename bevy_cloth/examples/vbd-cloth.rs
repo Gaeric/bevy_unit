@@ -26,7 +26,7 @@ use bevy::{
 use bevy_cloth::{
     Cloth, ClothDynamicAttachments, ClothExternalFriction, ClothPlugin, ClothSelfCollision,
     ClothSolver, ClothStepSettings, ClothUniformMass, ClothVbdContact, ClothVbdMaterial,
-    CollisionGroup, DynamicAttachment, FixedAttachment, VbdStaticCollider,
+    ClothVbdSprings, CollisionGroup, DynamicAttachment, FixedAttachment, VbdSpring, VbdStaticCollider,
 };
 use std::{
     thread,
@@ -74,6 +74,12 @@ fn main() {
     app.finish();
     app.cleanup();
 
+    let supports_springs = app
+        .sub_app(RenderApp)
+        .world()
+        .resource::<RenderDevice>()
+        .limits()
+        .max_storage_buffers_per_shader_stage >= 8;
     let world = app.world_mut();
     let triangle = [Vec3::ZERO, Vec3::X, Vec3::Y];
     let (_, inertia) = spawn_case(
@@ -98,6 +104,12 @@ fn main() {
         },
         2,
     );
+    let spring_cases = if supports_springs {
+        spawn_spring_cases(world)
+    } else {
+        eprintln!("Skipping spring probes: need eight compute storage bindings");
+        Vec::new()
+    };
     // The second triangle supplies a fixed contact vertex without changing
     // the first triangle's membrane block.
     let (self_contact_entity, self_contact) = spawn_case(
@@ -376,6 +388,9 @@ fn main() {
         &membrane,
         &[Vec3::ZERO, (8.0 / 7.0) * Vec3::X, Vec3::Y],
     );
+    for (label, mesh, expected) in &spring_cases {
+        check(&app, label, mesh, expected);
+    }
     // The predictor at x=1.25 is outside the 7/16 clearance of the pin at x=3/4.
     // The membrane brings it to 8/7, then self-contact pushes it to x=19/16.
     check(
@@ -502,6 +517,82 @@ fn main() {
     println!("VBD cloth GPU probe passed");
 }
 
+// One sweep tests the local blocks at the prediction, not final equilibrium.
+fn spawn_spring_cases(world: &mut World) -> Vec<(&'static str, Handle<Mesh>, [Vec3; 3])> {
+    let triangle = [Vec3::ZERO, Vec3::X, Vec3::Y];
+    let mut cases = Vec::new();
+    for pin_x in [1.25, 0.25] {
+        let (entity, mesh) = spawn_case(
+            world,
+            &triangle,
+            &[0, 1, 2],
+            &[(1, pin_x * Vec3::X), (2, Vec3::Y)],
+            Vec3::ZERO,
+            ClothVbdMaterial::default(),
+            1,
+        );
+        world.entity_mut(entity).insert(ClothVbdSprings {
+            mesh_edge_stiffness: Some(256.0),
+            ..default()
+        });
+        // The vertical spring is at rest. The horizontal spring and inertia
+        // both have stiffness 256, so x moves halfway toward pin_x - 1.
+        let expected = [0.5 * (pin_x - 1.0) * Vec3::X, pin_x * Vec3::X, Vec3::Y];
+        cases.push(("mesh springs", mesh, expected));
+    }
+
+    let (entity, mesh) = spawn_case(
+        world,
+        &triangle,
+        &[0, 1, 2],
+        &[(0, Vec3::ZERO), (2, Vec3::Y)],
+        Vec3::X * 64.0,
+        ClothVbdMaterial {
+            shear: 128.0,
+            area: 128.0,
+            ..default()
+        },
+        1,
+    );
+    world.entity_mut(entity).insert(ClothVbdSprings {
+        extra: vec![VbdSpring {
+            particles: [1, 0],
+            stiffness: 64.0,
+            rest_length: None,
+        }],
+        ..default()
+    });
+    // Membrane (192) + spring (64) match inertia, halving the extension.
+    let expected = [Vec3::ZERO, 1.125 * Vec3::X, Vec3::Y];
+    cases.push(("membrane with extra spring", mesh, expected));
+
+    let axis = Vec3::new(0.6, 0.8, 0.0);
+    for rest_length in [0.5, 0.0] {
+        let (entity, mesh) = spawn_case(
+            world,
+            &[Vec3::ZERO, axis, Vec3::Z],
+            &[0, 1, 2],
+            &[],
+            Vec3::ZERO,
+            ClothVbdMaterial::default(),
+            1,
+        );
+        world.entity_mut(entity).insert(ClothVbdSprings {
+            extra: vec![VbdSpring {
+                particles: [0, 1],
+                stiffness: 256.0,
+                rest_length: Some(rest_length),
+            }],
+            ..default()
+        });
+        // Vertex 0 halves the extension; vertex 1 sees that updated position.
+        let extension = (1.0 - rest_length) * axis;
+        let expected = [0.5 * extension, axis - 0.25 * extension, Vec3::Z];
+        cases.push(("two free spring endpoints", mesh, expected));
+    }
+    cases
+}
+
 fn free_x(app: &App, mesh: &Handle<Mesh>) -> f32 {
     read_positions(app, mesh, 3).expect("oscillation output mesh")[1].x
 }
@@ -521,7 +612,11 @@ fn pipelines_ready(app: &App) -> bool {
             descriptor.label.as_deref() == Some(label) && matches!(entry.state, CachedPipelineState::Ok(_))
         })
     };
-    let supports_wide_cache = world.resource::<RenderDevice>().limits().max_storage_buffers_per_shader_stage >= 8
+    let supports_springs = world.resource::<RenderDevice>().limits().max_storage_buffers_per_shader_stage >= 8;
+    if supports_springs && !available("solve_vbd_color_springs") {
+        return false;
+    }
+    let supports_wide_cache = supports_springs
         && world.resource::<bevy::render::renderer::RenderAdapter>().get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
     let wide_ready = !supports_wide_cache || [
         "cloth self-contact check_wide_rows",

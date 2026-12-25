@@ -8,7 +8,7 @@ use bevy::{
             BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
             BindingResource, Buffer, BufferBinding, BufferDescriptor, BufferInitDescriptor,
             BufferUsages, CachedComputePipelineId, ComputePass, ComputePipeline,
-            ComputePipelineDescriptor, PipelineCache, ShaderStages,
+            ComputePipelineDescriptor, DynamicBindGroupEntries, PipelineCache, ShaderStages,
             binding_types::{
                 storage_buffer_read_only_sized, storage_buffer_sized, uniform_buffer_sized,
             },
@@ -23,7 +23,7 @@ use crate::{
     components::ClothVbdMaterial,
     prepare::{
         ConstraintColorRange,
-        vbd::{VbdIncident, VbdRestData},
+        vbd::{RestSpring, VbdIncident, VbdRestData},
     },
 };
 
@@ -108,14 +108,15 @@ pub(crate) struct VbdContactPipelines<'a> {
 pub(crate) struct VbdPipelines {
     predict_layout: BindGroupLayoutDescriptor,
     solve_layout: BindGroupLayoutDescriptor,
+    solve_color: CachedComputePipelineId,
+    spring_solve: Option<(BindGroupLayoutDescriptor, CachedComputePipelineId)>,
     contact_layout: BindGroupLayoutDescriptor,
     pub predict: CachedComputePipelineId,
-    pub solve_color: CachedComputePipelineId,
     pub reset_contacts: CachedComputePipelineId,
     pub gather_contacts: CachedComputePipelineId,
     pub gather_skinned_contacts: CachedComputePipelineId,
     // Keep imported WESL modules resident for the lifetime of the pipelines.
-    _energy_shaders: [Handle<Shader>; 5],
+    _energy_shaders: [Handle<Shader>; 6],
 }
 
 pub(crate) fn init_vbd_pipelines(
@@ -191,7 +192,27 @@ pub(crate) fn init_vbd_pipelines(
             ..default()
         })
     };
+    // Keep the seven-storage-buffer layout and shader for cloths without springs.
+    let spring_solve = (device.limits().max_storage_buffers_per_shader_stage >= 8).then(|| {
+        let mut layout = solve_layout.clone();
+        layout.label = "vbd solve with springs".into();
+        let extra = BindGroupLayoutEntries::with_indices(
+            ShaderStages::COMPUTE,
+            ((13, read_storage(size_of::<RestSpring>() as u64)),),
+        );
+        layout.entries.extend_from_slice(&extra);
+        let pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some("solve_vbd_color_springs".into()),
+            layout: vec![layout.clone()],
+            shader: shader.clone(),
+            shader_defs: vec!["VBD_SPRINGS".into()],
+            entry_point: Some("solve_vbd_color".into()),
+            ..default()
+        });
+        (layout, pipeline)
+    });
     commands.insert_resource(VbdPipelines {
+        spring_solve,
         predict: queue("predict_vbd", vec![predict_layout.clone()]),
         solve_color: queue("solve_vbd_color", vec![solve_layout.clone()]),
         reset_contacts: queue("reset_vbd_contacts", vec![contact_layout.clone()]),
@@ -209,6 +230,7 @@ pub(crate) fn init_vbd_pipelines(
         _energy_shaders: [
             load_embedded_asset!(asset_server.as_ref(), "vbd_energy.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/inertia.wesl"),
+            load_embedded_asset!(asset_server.as_ref(), "vbd/energy/spring.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/membrane.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/bending.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/contact.wesl"),
@@ -218,6 +240,7 @@ pub(crate) fn init_vbd_pipelines(
 
 pub(crate) struct VbdBindings {
     pub predict: BindGroup,
+    pub solve_pipeline: CachedComputePipelineId,
     solve: Option<BindGroup>,
     pub contacts: Option<BindGroup>,
     range_stride: u32,
@@ -231,8 +254,12 @@ impl VbdBindings {
         contact_stiffness: f32,
     ) -> Result<(), &'static str> {
         let limits = device.limits();
+        if !rest.springs.is_empty() && limits.max_storage_buffers_per_shader_stage < 8 {
+            return Err("VBD springs require eight compute storage bindings");
+        }
         let particle_count = u64::from(step.particle_count);
         let largest_storage = [
+            rest.springs.len() as u64 * size_of::<RestSpring>() as u64,
             particle_count * 32, // x_n and y, each with a vec4 stride
             (rest.offsets.len() as u64 + rest.vertices.len() as u64) * 4,
             if contact_stiffness > 0.0 && !rest.colors.is_empty() {
@@ -284,6 +311,15 @@ impl VbdBindings {
                 cloth.velocities.as_entire_binding(),
             )),
         );
+        let (solve_layout, solve_pipeline) = if rest.springs.is_empty() {
+            (&pipelines.solve_layout, pipelines.solve_color)
+        } else {
+            let (layout, pipeline) = pipelines
+                .spring_solve
+                .as_ref()
+                .expect("spring binding support checked before upload");
+            (layout, *pipeline)
+        };
         let range_stride = constraint_range_param_stride(device);
         let mut contacts = None;
         let solve = (!rest.colors.is_empty()).then(|| {
@@ -338,6 +374,11 @@ impl VbdBindings {
                         element,
                         corner,
                     },
+                    VbdIncident::Spring { element, corner } => Incident {
+                        kind: 2,
+                        element,
+                        corner,
+                    },
                 }),
             );
             let membranes = upload_array(
@@ -360,32 +401,43 @@ impl VbdBindings {
                     padding: [0; 2],
                 }),
             );
+            let mut entries = DynamicBindGroupEntries::new_with_indices((
+                (0, cloth.step_params.as_entire_binding()),
+                (1, cloth.particles.as_entire_binding()),
+                (2, cloth.previous_positions.as_entire_binding()),
+                (
+                    5,
+                    BindingResource::Buffer(BufferBinding {
+                        buffer: &ranges,
+                        offset: 0,
+                        size: NonZeroU64::new(size_of::<ConstraintRangeParams>() as u64),
+                    }),
+                ),
+                (6, material.as_entire_binding()),
+                (7, vertex_schedule.as_entire_binding()),
+                (9, incidents.as_entire_binding()),
+                (10, membranes.as_entire_binding()),
+                (11, hinges.as_entire_binding()),
+                (12, contact_buffer.as_entire_binding()),
+            ));
+            let springs;
+            if !rest.springs.is_empty() {
+                springs = upload(
+                    "vbd rest springs",
+                    bytemuck::cast_slice(&rest.springs),
+                    BufferUsages::STORAGE,
+                );
+                entries = entries.extend_with_indices(((13, springs.as_entire_binding()),));
+            }
             device.create_bind_group(
                 "vbd solve bind group",
-                &cache.get_bind_group_layout(&pipelines.solve_layout),
-                &BindGroupEntries::with_indices((
-                    (0, cloth.step_params.as_entire_binding()),
-                    (1, cloth.particles.as_entire_binding()),
-                    (2, cloth.previous_positions.as_entire_binding()),
-                    (
-                        5,
-                        BindingResource::Buffer(BufferBinding {
-                            buffer: &ranges,
-                            offset: 0,
-                            size: NonZeroU64::new(size_of::<ConstraintRangeParams>() as u64),
-                        }),
-                    ),
-                    (6, material.as_entire_binding()),
-                    (7, vertex_schedule.as_entire_binding()),
-                    (9, incidents.as_entire_binding()),
-                    (10, membranes.as_entire_binding()),
-                    (11, hinges.as_entire_binding()),
-                    (12, contact_buffer.as_entire_binding()),
-                )),
+                &cache.get_bind_group_layout(solve_layout),
+                &entries,
             )
         });
         Self {
             predict,
+            solve_pipeline,
             solve,
             contacts,
             range_stride,
@@ -457,6 +509,9 @@ mod tests {
 
     #[test]
     fn storage_layout_matches_vbd_shader() {
+        assert_eq!(size_of::<RestSpring>(), 16);
+        assert_eq!(offset_of!(RestSpring, rest_length), 8);
+        assert_eq!(offset_of!(RestSpring, stiffness), 12);
         assert_eq!(size_of::<Membrane>(), 32);
         assert_eq!(offset_of!(Membrane, rest_area), 12);
         assert_eq!(offset_of!(Membrane, grad1), 16);

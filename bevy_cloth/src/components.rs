@@ -85,6 +85,28 @@ impl ClothVbdMaterial {
     }
 }
 
+/// Optional Hookean springs, read once when adding a VBD cloth.
+#[derive(Component, Clone, Debug, Default)]
+pub struct ClothVbdSprings {
+    /// Replace the membrane with one spring per unique mesh edge (N/m).
+    /// Requires zero shear, area and membrane damping. Hinge bending is independent.
+    pub mesh_edge_stiffness: Option<f32>,
+    /// Additional connections, including non-mesh edges. Each pair must be unique
+    /// across both lists. These may reinforce an active membrane.
+    pub extra: Vec<VbdSpring>,
+}
+
+/// A two-particle spring on the same cloth. Endpoint order does not matter.
+#[derive(Clone, Copy, Debug)]
+pub struct VbdSpring {
+    pub particles: [u32; 2],
+    /// Positive, finite stiffness in N/m, not XPBD compliance.
+    pub stiffness: f32,
+    /// Natural length in meters. None measures world-space separation before pins.
+    /// An explicit zero is a quadratic tie, useful for seams.
+    pub rest_length: Option<f32>,
+}
+
 /// Assign the same [`Cloth::particle_mass`] to each free particle instead of
 /// distributing mass by rest area. Add alongside `Cloth`; hard pins are unaffected.
 #[derive(Component, Clone, Copy, Debug, Default)]

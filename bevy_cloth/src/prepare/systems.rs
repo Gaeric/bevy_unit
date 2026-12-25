@@ -4,7 +4,7 @@ use crate::{
     components::{
         Cloth, ClothDynamicAttachments, ClothExternalFriction, ClothLongRangeAttachments,
         ClothSelfCollision, ClothSolver, ClothStepSettings, ClothUniformMass, ClothVbdContact,
-        ClothVbdMaterial,
+        ClothVbdMaterial, ClothVbdSprings,
     },
     prepare::{
         ConstraintSchedule,
@@ -29,6 +29,7 @@ pub(crate) fn prepare_added_cloths(
             &ClothStepSettings,
             &ClothSolver,
             Option<&ClothVbdMaterial>,
+            Option<&ClothVbdSprings>,
             Option<&ClothVbdContact>,
             Has<ClothUniformMass>,
             Option<&ClothDynamicAttachments>,
@@ -47,6 +48,7 @@ pub(crate) fn prepare_added_cloths(
         settings,
         solver,
         material,
+        springs,
         vbd_contact,
         uniform_mass,
         dynamic,
@@ -95,6 +97,7 @@ pub(crate) fn prepare_added_cloths(
             mesh_solver,
             super::mesh::MeshFeatures {
                 uniform_mass,
+                springs,
                 long_range: long_range.copied(),
                 self_collision: self_collision.copied(),
             },

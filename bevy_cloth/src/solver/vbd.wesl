@@ -1,6 +1,8 @@
 import super::layout::{Particle, StepParams, ConstraintRangeParams};
 import super::vbd_energy::{IDENTITY_3, NormalContact, Winner, ContactRecord};
 import super::vbd::energy::inertia::evaluate_vbd_inertia;
+@if(VBD_SPRINGS)
+import super::vbd::energy::spring::evaluate_vbd_spring;
 import super::vbd::energy::membrane::evaluate_vbd_membrane;
 import super::vbd::energy::bending::evaluate_vbd_hinge;
 import super::vbd::energy::contact::accumulate_vbd_contact;
@@ -20,8 +22,18 @@ struct Hinge {
     padding: vec2<u32>,
 };
 
+@if(VBD_SPRINGS)
+struct RestSpring {
+    particles: vec2<u32>,
+    rest_length: f32,
+    stiffness: f32,
+};
+
+@if(VBD_SPRINGS)
+@group(0) @binding(13) var<storage, read> springs: array<RestSpring>;
+
 struct Incident {
-    kind: u32, // 0 = membrane, 1 = hinge
+    kind: u32, // 0 = membrane, 1 = hinge, 2 = spring
     element: u32,
     corner: u32,
 };
@@ -190,6 +202,16 @@ fn solve_vbd_color(@builtin(global_invocation_id) invocation: vec3<u32>) {
     var total = evaluate_vbd_inertia(particle.position, predicted, particle.inv_mass, dt);
     for (var i = vertex_schedule[vertex]; i < vertex_schedule[vertex + 1u]; i += 1u) {
         let incident = incidents[i];
+        @if(VBD_SPRINGS) if incident.kind == 2u {
+            let spring = springs[incident.element];
+            let other = spring.particles[1u - incident.corner];
+            let block = evaluate_vbd_spring(
+                particle.position, particles[other].position, spring.rest_length, spring.stiffness,
+            );
+            total.force += block.force;
+            total.hessian += block.hessian;
+            continue;
+        }
         if incident.kind == 0u {
             // Preparation includes an element only when elasticity or damping is enabled.
             let triangle = membranes[incident.element];

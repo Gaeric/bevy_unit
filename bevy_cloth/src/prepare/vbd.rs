@@ -3,7 +3,10 @@
 use bevy::math::{DVec3, Vec3};
 use std::collections::BTreeSet;
 
-use crate::{components::ClothVbdMaterial, solver::layout::Particle};
+use crate::{
+    components::{ClothVbdMaterial, ClothVbdSprings},
+    solver::layout::Particle,
+};
 
 use super::{
     ConstraintColorRange,
@@ -27,8 +30,17 @@ pub(crate) struct VbdHinge {
     pub rest_edge_length: f32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct RestSpring {
+    pub particles: [u32; 2],
+    pub rest_length: f32,
+    pub stiffness: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VbdIncident {
+    Spring { element: u32, corner: u32 },
     Membrane { element: u32, corner: u32 },
     Hinge { element: u32, corner: u32 },
 }
@@ -37,6 +49,7 @@ pub(crate) enum VbdIncident {
 pub(crate) struct VbdRestData {
     pub membranes: Vec<VbdMembrane>,
     pub hinges: Vec<VbdHinge>,
+    pub springs: Vec<RestSpring>,
     /// CSR: vertex i gathers incidents[offsets[i]..offsets[i + 1]].
     pub offsets: Vec<u32>,
     pub incidents: Vec<VbdIncident>,
@@ -53,6 +66,16 @@ impl VbdRestData {
         indices: &[u32],
         anchors: &BTreeSet<u32>,
         material: ClothVbdMaterial,
+    ) -> Result<Self, String> {
+        Self::with_springs(particles, indices, anchors, material, None)
+    }
+
+    pub(super) fn with_springs(
+        particles: &[Particle],
+        indices: &[u32],
+        anchors: &BTreeSet<u32>,
+        material: ClothVbdMaterial,
+        settings: Option<&ClothVbdSprings>,
     ) -> Result<Self, String> {
         if particles
             .iter()
@@ -90,10 +113,15 @@ impl VbdRestData {
             }
         }
 
-        let (offsets, incidents) = build_incidence(particles.len(), &membranes, &hinges)?;
+        let springs = match settings {
+            Some(settings) => prepare_springs(particles, indices, material, settings)?,
+            None => Vec::new(),
+        };
+        let (offsets, incidents) = build_incidence(particles.len(), &membranes, &hinges, &springs)?;
         let mut data = Self {
             membranes,
             hinges,
+            springs,
             offsets,
             incidents,
             vertices: Vec::new(),
@@ -121,6 +149,9 @@ impl VbdRestData {
                         &self.membranes[element as usize].particles
                     }
                     VbdIncident::Hinge { element, .. } => &self.hinges[element as usize].particles,
+                    VbdIncident::Spring { element, .. } => {
+                        &self.springs[element as usize].particles
+                    }
                 };
                 // Include every corner of the element, not just mesh-edge neighbors.
                 for &neighbor in neighbors {
@@ -154,6 +185,61 @@ impl VbdRestData {
 
 fn rest_position(particles: &[Particle], vertex: u32) -> DVec3 {
     Vec3::from_array(particles[vertex as usize].position).as_dvec3()
+}
+
+fn prepare_springs(
+    particles: &[Particle],
+    indices: &[u32],
+    material: ClothVbdMaterial,
+    settings: &ClothVbdSprings,
+) -> Result<Vec<RestSpring>, String> {
+    let mut pairs = BTreeSet::new();
+    let mut springs = Vec::new();
+    let measured_length =
+        |[a, b]: [u32; 2]| rest_position(particles, a).distance(rest_position(particles, b)) as f32;
+    if let Some(stiffness) = settings.mesh_edge_stiffness {
+        if material.has_membrane() {
+            return Err("VBD mesh springs replace the membrane: set shear, area and membrane_damping to zero".into());
+        }
+        if !stiffness.is_finite() || stiffness <= 0.0 {
+            return Err("VBD mesh spring stiffness must be positive and finite".into());
+        }
+        pairs = super::mesh::mesh_edges(indices);
+        for &pair in &pairs {
+            springs.push(RestSpring {
+                particles: pair,
+                rest_length: measured_length(pair),
+                stiffness,
+            });
+        }
+    }
+    for spring in &settings.extra {
+        let [a, b] = spring.particles;
+        let pair = [a.min(b), a.max(b)];
+        if a == b || pair[1] as usize >= particles.len() {
+            return Err(format!("invalid VBD spring endpoints {pair:?}"));
+        }
+        if !pairs.insert(pair) {
+            return Err(format!("duplicate VBD spring {pair:?}"));
+        }
+        if !spring.stiffness.is_finite() || spring.stiffness <= 0.0 {
+            return Err(format!("invalid VBD spring stiffness for {pair:?}"));
+        }
+        springs.push(RestSpring {
+            particles: pair,
+            rest_length: spring.rest_length.unwrap_or_else(|| measured_length(pair)),
+            stiffness: spring.stiffness,
+        });
+    }
+    for spring in &springs {
+        if !spring.rest_length.is_finite() || spring.rest_length < 0.0 {
+            return Err(format!(
+                "invalid VBD spring rest length for {:?}",
+                spring.particles
+            ));
+        }
+    }
+    Ok(springs)
 }
 
 fn prepare_membrane(particles: &[Particle], ids: [u32; 3]) -> Result<Option<VbdMembrane>, String> {
@@ -192,14 +278,16 @@ fn build_incidence(
     vertex_count: usize,
     membranes: &[VbdMembrane],
     hinges: &[VbdHinge],
+    springs: &[RestSpring],
 ) -> Result<(Vec<u32>, Vec<VbdIncident>), String> {
-    let count = 3 * membranes.len() as u64 + 4 * hinges.len() as u64;
+    let count = 3 * membranes.len() as u64 + 4 * hinges.len() as u64 + 2 * springs.len() as u64;
     let count = u32::try_from(count).map_err(|_| "VBD incident count exceeds u32")?;
     let mut offsets = vec![0_u32; vertex_count + 1];
     let vertices = membranes
         .iter()
         .flat_map(|membrane| membrane.particles)
-        .chain(hinges.iter().flat_map(|hinge| hinge.particles));
+        .chain(hinges.iter().flat_map(|hinge| hinge.particles))
+        .chain(springs.iter().flat_map(|spring| spring.particles));
     for vertex in vertices {
         offsets[vertex as usize + 1] += 1;
     }
@@ -234,6 +322,17 @@ fn build_incidence(
             insert(
                 vertex,
                 VbdIncident::Hinge {
+                    element: element as u32,
+                    corner: corner as u32,
+                },
+            );
+        }
+    }
+    for (element, spring) in springs.iter().enumerate() {
+        for (corner, vertex) in spring.particles.into_iter().enumerate() {
+            insert(
+                vertex,
+                VbdIncident::Spring {
                     element: element as u32,
                     corner: corner as u32,
                 },
@@ -298,6 +397,96 @@ mod tests {
         [4.0, 2.0, 1.0], // Isolated particle still needs an inertial update.
     ];
     const HINGE_INDICES: [u32; 6] = [2, 0, 1, 3, 1, 0];
+
+    #[test]
+    fn extra_spring_adds_a_conflict_between_non_mesh_neighbors() {
+        let settings = ClothVbdSprings {
+            mesh_edge_stiffness: None,
+            extra: vec![crate::VbdSpring {
+                particles: [3, 2],
+                stiffness: 42.0,
+                rest_length: Some(0.25),
+            }],
+        };
+        let data = VbdRestData::with_springs(
+            &particles(&HINGE),
+            &HINGE_INDICES,
+            &BTreeSet::new(),
+            ClothVbdMaterial {
+                bend: 0.0,
+                ..ELASTIC
+            },
+            Some(&settings),
+        )
+        .unwrap();
+        assert_eq!(data.membranes.len(), 2);
+        assert!(data.hinges.is_empty());
+        assert_eq!(data.springs[0].particles, [2, 3]);
+        assert_eq!(data.springs[0].rest_length, 0.25);
+        assert_eq!(data.offsets, [0, 2, 4, 6, 8, 8]);
+        for (corner, index) in [5, 7].into_iter().enumerate() {
+            assert_eq!(
+                data.incidents[index],
+                VbdIncident::Spring {
+                    element: 0,
+                    corner: corner as u32,
+                }
+            );
+        }
+        assert_eq!(data.colors.len(), 4);
+        assert_eq!(data.vertices, [0, 4, 1, 2, 3]);
+    }
+
+    #[test]
+    fn springs_reject_ambiguous_or_invalid_inputs() {
+        let points = particles(&HINGE);
+        let check = |material, mesh_edge_stiffness, extra| {
+            prepare_springs(
+                &points,
+                &HINGE_INDICES,
+                material,
+                &ClothVbdSprings {
+                    mesh_edge_stiffness,
+                    extra,
+                },
+            )
+        };
+        let spring = crate::VbdSpring {
+            particles: [1, 0],
+            stiffness: 20.0,
+            rest_length: None,
+        };
+        let none = ClothVbdMaterial::default();
+        assert!(check(ELASTIC, Some(1.0), vec![]).is_err());
+        assert!(check(none, Some(1.0), vec![spring]).is_err());
+        let reversed = crate::VbdSpring {
+            particles: [0, 1],
+            ..spring
+        };
+        assert!(check(none, None, vec![spring, reversed]).is_err());
+        for particles in [[0, 0], [0, 5]] {
+            let bad = crate::VbdSpring {
+                particles,
+                ..spring
+            };
+            assert!(check(none, None, vec![bad]).is_err());
+        }
+        for stiffness in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(check(none, Some(stiffness), vec![]).is_err());
+            let bad = crate::VbdSpring {
+                stiffness,
+                ..spring
+            };
+            assert!(check(none, None, vec![bad]).is_err());
+        }
+        for length in [-1.0, f32::NAN, f32::INFINITY] {
+            let bad = crate::VbdSpring {
+                rest_length: Some(length),
+                ..spring
+            };
+            assert!(check(none, None, vec![bad]).is_err());
+        }
+    }
 
     #[test]
     fn incidence_gathers_each_local_corner_and_colors_the_whole_hinge() {

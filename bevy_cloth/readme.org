@@ -231,6 +231,13 @@
   示例读取 GPU Mesh 输出，检查惯性、膜和两色铰链、外部接触与摩擦，以及在 sweep 之后激活的粒子自碰撞。
   也检查刚体运动不受材料阻尼、铰链角速率响应和膜振动衰减。
   全部通过时打印 =VBD cloth GPU probe passed=。
+** VBD 弹簧
+   在添加 =Cloth= 时同时提供 =ClothSolver::Vbd=、=ClothVbdMaterial= 和可选的 =ClothVbdSprings=。仍使用三角形网格和原有质量分配。
+   - 整网替代膜：=ClothVbdSprings { mesh_edge_stiffness: Some(256.0), ..default() }=。每条无向网格边（含对角线）一根弹簧，=shear=、=area=、=membrane_damping= 必须为零；铰链独立。
+   - 局部增强：=ClothVbdSprings { extra: vec![VbdSpring { particles: [0, 3], stiffness: 64.0, rest_length: None }], ..default() }=。可与膜叠加，也可为整网补充非网格边。
+   刚度单位 N/m，必须有限且为正。长度单位 m，默认在应用挂点前按世界坐标测量；显式值须有限且非负，零表示缝合到一起的软连接。同一布内禁止自连、越界和重复端点对（含反向及整网已有边）。
+   弹簧随顶点逐色求解，不另开调度阶段。压缩时保留恢复力，仅将负横向刚度截为零；正自然长度但两端恰好重合时方向未定义，本轮跳过该弹簧。
+   启用弹簧需要每阶段至少 8 个存储绑定；原 VBD 仍需 7 个。运行上述 =vbd-cloth= 验算拉伸、压缩、膜增强和双自由端，绑定不足时明确跳过弹簧专项。
 * 动态硬挂点
   添加 =Cloth= 时可在同一布料实体上一起添加：
   #+begin_src rust

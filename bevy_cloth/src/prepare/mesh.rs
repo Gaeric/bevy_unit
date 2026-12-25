@@ -7,7 +7,7 @@ use crate::{
     collision::self_collision::PreparedSelfCollision,
     components::{
         Cloth, ClothLongRangeAttachments, ClothSelfCollision, ClothSolver, ClothVbdMaterial,
-        DynamicAttachment,
+        ClothVbdSprings, DynamicAttachment,
     },
     solver::layout::{BendConstraint, Particle, StretchConstraint, TetherConstraint},
 };
@@ -296,8 +296,9 @@ fn apply_area_weighted_mass(
 }
 
 #[derive(Default)]
-pub(super) struct MeshFeatures {
+pub(super) struct MeshFeatures<'a> {
     pub uniform_mass: bool,
+    pub springs: Option<&'a ClothVbdSprings>,
     pub long_range: Option<ClothLongRangeAttachments>,
     pub self_collision: Option<ClothSelfCollision>,
 }
@@ -311,11 +312,15 @@ pub(super) fn prepare_mesh(
     solver: impl Into<MeshSolver>,
     MeshFeatures {
         uniform_mass,
+        springs,
         long_range,
         self_collision,
-    }: MeshFeatures,
+    }: MeshFeatures<'_>,
 ) -> Result<PreparedCloth, String> {
     let solver = solver.into();
+    if springs.is_some() && !matches!(solver, MeshSolver::Vbd { .. }) {
+        return Err("ClothVbdSprings requires ClothSolver::Vbd".into());
+    }
     let (positions, indices) = validate_inputs(mesh, transform, config)?;
     let anchors = validate_attachments(positions.len(), config, dynamic)?;
 
@@ -359,7 +364,8 @@ pub(super) fn prepare_mesh(
             if long_range.is_some() {
                 return Err("VBD does not yet support LRA".into());
             }
-            let rest = VbdRestData::new(&particles, &indices, &anchors, material)?;
+            let rest =
+                VbdRestData::with_springs(&particles, &indices, &anchors, material, springs)?;
             (
                 Vec::new(),
                 Vec::new(),
@@ -438,6 +444,20 @@ pub(super) fn prepare_mesh(
     })
 }
 
+/// Shared by XPBD stretch and VBD mesh springs. Keep the sorted undirected order.
+pub(super) fn mesh_edges(indices: &[u32]) -> BTreeSet<[u32; 2]> {
+    let mut edges = BTreeSet::new();
+    for triangle in indices.chunks_exact(3) {
+        let [a, b, c] = [triangle[0], triangle[1], triangle[2]];
+        for (i, j) in [(a, b), (b, c), (c, a)] {
+            if i != j {
+                edges.insert([i.min(j), i.max(j)]);
+            }
+        }
+    }
+    edges
+}
+
 fn prepare_xpbd(
     particles: &[Particle],
     indices: &[u32],
@@ -461,21 +481,8 @@ fn prepare_xpbd(
         return Err("bend_compliance must be nonnegative and finite".into());
     }
 
-    // Extract unique undirected edges. Self-connections add no constraint.
-    let mut edges = BTreeSet::new();
-
-    for triangle in indices.chunks_exact(3) {
-        let [a, b, c] = [triangle[0], triangle[1], triangle[2]];
-
-        for (i, j) in [(a, b), (b, c), (c, a)] {
-            if i != j {
-                edges.insert([i.min(j), i.max(j)]);
-            }
-        }
-    }
-
     // Measure rest lengths before applying attachment targets.
-    let stretch_constraints: Vec<_> = edges
+    let stretch_constraints: Vec<_> = mesh_edges(indices)
         .into_iter()
         .map(|[i, j]| {
             let a = Vec3::from(particles[i as usize].position);
@@ -598,6 +605,72 @@ mod tests {
         assert!(prepared.stretch_constraints.is_empty());
         assert!(prepared.bend_constraints.is_empty());
         assert!(prepared.tethers.is_empty());
+    }
+
+    #[test]
+    fn vbd_mesh_springs_share_edges_and_measure_world_rest_before_pins() {
+        let mut config = config();
+        config.attachments.push(FixedAttachment {
+            particle: 0,
+            position: Vec3::X * 10.0,
+        });
+        let springs = ClothVbdSprings {
+            mesh_edge_stiffness: Some(64.0),
+            ..default()
+        };
+        let cloth = prepare_mesh(
+            &hinge_mesh(),
+            &GlobalTransform::from_scale(Vec3::splat(2.0)),
+            &config,
+            &[],
+            MeshSolver::Vbd {
+                material: ClothVbdMaterial {
+                    bend: 1.0,
+                    ..default()
+                },
+                contact_stiffness: 0.0,
+            },
+            MeshFeatures {
+                springs: Some(&springs),
+                ..default()
+            },
+        )
+        .unwrap();
+        let ConstraintSchedule::Vbd { rest, .. } = cloth.schedule else {
+            panic!("expected VBD schedule");
+        };
+        assert!(rest.membranes.is_empty());
+        assert_eq!(rest.hinges.len(), 1);
+        assert_eq!(rest.springs.len(), 5);
+        assert_eq!(rest.springs[0].particles, [0, 1]);
+        assert_eq!(rest.springs[0].rest_length, 2.0);
+        assert_eq!(rest.springs[0].stiffness, 64.0);
+        assert_eq!(rest.incidents.len(), 5 * 2 + 4);
+        assert!(!rest.vertices.contains(&0));
+        assert_eq!(cloth.particles[0].position, [10.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn vbd_springs_reject_other_solvers() {
+        for solver in [
+            ClothSolver::ColoredGs,
+            ClothSolver::Jacobi,
+            ClothSolver::TinyNedoV3,
+        ] {
+            let err = prepare_mesh(
+                &hinge_mesh(),
+                &GlobalTransform::IDENTITY,
+                &config(),
+                &[],
+                MeshSolver::resolve(solver, Some(default()), None, false).unwrap(),
+                MeshFeatures {
+                    springs: Some(&ClothVbdSprings::default()),
+                    ..default()
+                },
+            )
+            .unwrap_err();
+            assert!(err.contains("ClothVbdSprings"));
+        }
     }
 
     #[test]

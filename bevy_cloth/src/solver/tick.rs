@@ -285,9 +285,6 @@ pub(crate) fn simulate_cloths(
     let vbd_predict = vbd_pipelines
         .as_ref()
         .and_then(|pipelines| cache.get_compute_pipeline(pipelines.predict));
-    let vbd_solve = vbd_pipelines
-        .as_ref()
-        .and_then(|pipelines| cache.get_compute_pipeline(pipelines.solve_color));
 
     let vbd_contact = vbd_pipelines.as_ref().and_then(|pipelines| {
         if !collider_geometry_ready {
@@ -459,7 +456,7 @@ pub(crate) fn simulate_cloths(
                 ConstraintSweep::Empty
             }
             (ConstraintSchedule::Vbd { rest, .. }, ConstraintBindGroups::Vbd(bindings)) => {
-                let Some(pipeline) = vbd_solve else {
+                let Some(pipeline) = cache.get_compute_pipeline(bindings.solve_pipeline) else {
                     continue;
                 };
                 if let Some(binding) = &bindings.contacts {
