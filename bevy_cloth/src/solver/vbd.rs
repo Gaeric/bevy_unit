@@ -114,7 +114,8 @@ pub(crate) struct VbdPipelines {
     pub reset_contacts: CachedComputePipelineId,
     pub gather_contacts: CachedComputePipelineId,
     pub gather_skinned_contacts: CachedComputePipelineId,
-    _energy_shader: Handle<Shader>,
+    // Keep imported WESL modules resident for the lifetime of the pipelines.
+    _energy_shaders: [Handle<Shader>; 5],
 }
 
 pub(crate) fn init_vbd_pipelines(
@@ -205,7 +206,13 @@ pub(crate) fn init_vbd_pipelines(
         predict_layout,
         solve_layout,
         contact_layout,
-        _energy_shader: load_embedded_asset!(asset_server.as_ref(), "vbd_energy.wesl"),
+        _energy_shaders: [
+            load_embedded_asset!(asset_server.as_ref(), "vbd_energy.wesl"),
+            load_embedded_asset!(asset_server.as_ref(), "vbd/energy/inertia.wesl"),
+            load_embedded_asset!(asset_server.as_ref(), "vbd/energy/membrane.wesl"),
+            load_embedded_asset!(asset_server.as_ref(), "vbd/energy/bending.wesl"),
+            load_embedded_asset!(asset_server.as_ref(), "vbd/energy/contact.wesl"),
+        ],
     });
 }
 

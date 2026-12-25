@@ -1,6 +1,10 @@
 import super::layout::{Particle, StepParams, ConstraintRangeParams};
-import super::vbd_energy::{VbdBlock, IDENTITY_3, outer_self, evaluate_vbd_membrane, evaluate_vbd_hinge, NormalContact, Winner, ContactRecord, normal_gap};
-import super::super::collision::bvh_query::{closest_hit_with_hint, finite_scalar, QUERY_OK, INVALID_TRIANGLE};
+import super::vbd_energy::{IDENTITY_3, NormalContact, Winner, ContactRecord};
+import super::vbd::energy::inertia::evaluate_vbd_inertia;
+import super::vbd::energy::membrane::evaluate_vbd_membrane;
+import super::vbd::energy::bending::evaluate_vbd_hinge;
+import super::vbd::energy::contact::accumulate_vbd_contact;
+import super::super::collision::bvh_query::{closest_hit_with_hint, QUERY_OK, INVALID_TRIANGLE};
 
 struct Membrane {
     particles: vec3<u32>,
@@ -170,26 +174,6 @@ fn solve_spd(h: mat3x3<f32>, rhs: vec3<f32>) -> BlockSolution {
     return cholesky(a + 1e-6 * IDENTITY_3, b);
 }
 
-fn static_friction_block(
-    displacement: vec3<f32>, normal: vec3<f32>, force_cap: f32, dt: f32,
-) -> VbdBlock {
-    let slip = displacement - dot(displacement, normal) * normal;
-    let slip_length = length(slip);
-    var zero: VbdBlock;
-    if !finite_scalar(slip_length) {
-        return zero;
-    }
-
-    // Quadratic near rest, Coulomb-capped above 1 cm/s. Freeze the normal
-    // load and use a PSD quadratic approximation in the tangent plane.
-    let stiffness = force_cap / max(slip_length, 0.01 * dt);
-    if !finite_scalar(stiffness) {
-        return zero;
-    }
-    let tangent_projector = IDENTITY_3 - outer_self(normal);
-    return VbdBlock(-stiffness * slip, stiffness * tangent_projector);
-}
-
 @compute @workgroup_size(64)
 fn solve_vbd_color(@builtin(global_invocation_id) invocation: vec3<u32>) {
     if invocation.x >= color.count {
@@ -202,9 +186,8 @@ fn solve_vbd_color(@builtin(global_invocation_id) invocation: vec3<u32>) {
     }
 
     let dt = step.substep_dt;
-    let inertia = (1.0 / particle.inv_mass) / (dt * dt);
-    var force = inertia * (substep_positions[step.particle_count + vertex].xyz - particle.position);
-    var hessian = inertia * IDENTITY_3;
+    let predicted = substep_positions[step.particle_count + vertex].xyz;
+    var total = evaluate_vbd_inertia(particle.position, predicted, particle.inv_mass, dt);
     for (var i = vertex_schedule[vertex]; i < vertex_schedule[vertex + 1u]; i += 1u) {
         let incident = incidents[i];
         if incident.kind == 0u {
@@ -220,8 +203,8 @@ fn solve_vbd_color(@builtin(global_invocation_id) invocation: vec3<u32>) {
                 x, incident.corner, triangle.grad1, triangle.grad2, triangle.rest_area,
                 material.shear, material.area, start, material.membrane_damping / dt,
             );
-            force += block.force;
-            hessian += block.hessian;
+            total.force += block.force;
+            total.hessian += block.hessian;
         } else if incident.kind == 1u {
             let hinge = hinges[incident.element];
             let ids = hinge.particles;
@@ -240,32 +223,19 @@ fn solve_vbd_color(@builtin(global_invocation_id) invocation: vec3<u32>) {
                 x, incident.corner, hinge.rest_angle, hinge.rest_edge_length,
                 material.bend, start, material.bend_damping / dt,
             );
-            force += block.force;
-            hessian += block.hessian;
+            total.force += block.force;
+            total.hessian += block.hessian;
         }
     }
 
     if material.contact_stiffness > 0.0 {
-        let contact = contacts[vertex].candidate;
-        let normal = contact.normal;
-        let gap = normal_gap(contact, particle.position);
-        let compression = step.collision_margin - gap;
-        if compression > 0.0 && any(normal != vec3<f32>(0.0)) {
-            let normal_load = material.contact_stiffness * compression;
-            force += normal_load * normal;
-            hessian += material.contact_stiffness * outer_self(normal);
-            if contact.allow_static_friction != 0u && step.external_friction > 0.0 {
-                let displacement = particle.position - substep_positions[vertex].xyz;
-                let friction = static_friction_block(
-                    displacement, normal, step.external_friction * normal_load, dt,
-                );
-                force += friction.force;
-                hessian += friction.hessian;
-            }
-        }
+        total = accumulate_vbd_contact(
+            total, contacts[vertex].candidate, particle.position, substep_positions[vertex].xyz,
+            step.collision_margin, material.contact_stiffness, step.external_friction, dt,
+        );
     }
 
-    let solution = solve_spd(hessian, force);
+    let solution = solve_spd(total.hessian, total.force);
     let next_position = particle.position + solution.delta;
     if solution.valid && all(abs(next_position) <= vec3<f32>(3.402823466e38)) {
         particles[vertex].position = next_position;

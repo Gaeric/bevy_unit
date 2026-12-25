@@ -53,6 +53,10 @@ impl Plugin for ClothPlugin {
         embedded_asset!(app, "solver/jacobi.wesl");
         embedded_asset!(app, "solver/vbd.wesl");
         embedded_asset!(app, "solver/vbd_energy.wesl");
+        embedded_asset!(app, "solver/vbd/energy/inertia.wesl");
+        embedded_asset!(app, "solver/vbd/energy/membrane.wesl");
+        embedded_asset!(app, "solver/vbd/energy/bending.wesl");
+        embedded_asset!(app, "solver/vbd/energy/contact.wesl");
         embedded_asset!(app, "solver/tether.wesl");
         embedded_asset!(app, "output/output.wesl");
         embedded_asset!(app, "collision/bvh_query.wesl");

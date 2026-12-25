@@ -13,7 +13,7 @@ use super::{
 #[derive(Clone, Debug)]
 pub(crate) struct VbdMembrane {
     pub particles: [u32; 3],
-    /// Rows of the inverse 2D rest-edge matrix, ordered as in vbd_energy.wesl.
+    /// Rows of the inverse 2D rest-edge matrix, ordered as in evaluate_vbd_membrane.
     pub grad1: [f32; 2],
     pub grad2: [f32; 2],
     pub rest_area: f32,

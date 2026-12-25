@@ -39,14 +39,16 @@ struct Hinge {
     padding: [u32; 2],
 }
 
-/// Use the original functions unchanged. These three WESL modules have only
-/// single-line imports; the concatenation supplies their dependencies in order.
+/// Shared WESL imports must stay on one line. Concatenation supplies the
+/// dependencies in order; tinyNeDO keeps its own inertia and contact updates.
 fn physics_source() -> String {
     let mut source = String::new();
     for module in [
         include_str!("../layout.wesl"),
         include_str!("../constraint_math.wesl"),
         include_str!("../vbd_energy.wesl"),
+        include_str!("../vbd/energy/membrane.wesl"),
+        include_str!("../vbd/energy/bending.wesl"),
         include_str!("physics.wgsl"),
     ] {
         for line in module.lines().filter(|line| !line.starts_with("import ")) {

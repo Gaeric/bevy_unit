@@ -1,4 +1,4 @@
-// The Rust loader prepends layout.wesl, constraint_math.wesl and vbd_energy.wesl.
+// The Rust loader prepends shared layouts, constraint math and VBD membrane/hinge functions.
 struct Membrane {
     particles: vec3<u32>,
     rest_area: f32,
