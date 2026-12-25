@@ -85,6 +85,22 @@ impl ClothVbdMaterial {
     }
 }
 
+/// Orthotropic StVK membrane replacing isotropic elasticity on a VBD cloth.
+/// Set `ClothVbdMaterial` shear and area to zero. Damping and hinges are independent.
+/// All four in-plane stiffness coefficients are in N/m, not bulk moduli in Pa.
+#[derive(Component, Clone, Debug)]
+pub struct ClothVbdOrthotropic {
+    /// Rest warp axis. Weft is perpendicular in the world-space rest plane.
+    pub direction: FiberDirection,
+    /// Positive warp and weft stiffnesses at fixed transverse strain.
+    pub warp: f32,
+    pub weft: f32,
+    /// Positive engineering shear stiffness.
+    pub shear: f32,
+    /// Signed normal-strain coupling. Its square must be less than warp * weft.
+    pub coupling: f32,
+}
+
 /// Tension-only reinforcement families, read once when adding a VBD cloth.
 /// Families add independently to the membrane, including overlapping directions.
 #[derive(Component, Clone, Debug, Default)]

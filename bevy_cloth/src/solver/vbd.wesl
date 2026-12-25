@@ -4,7 +4,10 @@ import super::vbd::energy::inertia::evaluate_vbd_inertia;
 import super::vbd::energy::soft_attachment::evaluate_soft_attachment;
 @if(VBD_SPRINGS)
 import super::vbd::energy::spring::evaluate_vbd_spring;
+@if(!VBD_ORTHOTROPIC)
 import super::vbd::energy::membrane::evaluate_vbd_membrane;
+@if(VBD_ORTHOTROPIC)
+import super::vbd::energy::orthotropic::evaluate_orthotropic_membrane;
 @if(VBD_FIBERS)
 import super::vbd::energy::fiber::evaluate_vbd_fiber;
 import super::vbd::energy::bending::evaluate_vbd_hinge;
@@ -56,6 +59,7 @@ struct Material {
     bend_damping: f32,
     fiber_offset: u32,
     fiber_count: u32,
+    orthotropic: vec4<f32>, // warp, weft, engineering shear, coupling
 };
 
 @group(0) @binding(6) var<uniform> material: Material;
@@ -232,9 +236,13 @@ fn solve_vbd_color(@builtin(global_invocation_id) invocation: vec3<u32>) {
             if material.membrane_damping > 0.0 {
                 start = array(substep_positions[ids.x].xyz, substep_positions[ids.y].xyz, substep_positions[ids.z].xyz);
             }
-            let block = evaluate_vbd_membrane(
+            @if(!VBD_ORTHOTROPIC) let block = evaluate_vbd_membrane(
                 x, incident.corner, triangle.grad1, triangle.grad2, triangle.rest_area,
                 material.shear, material.area, start, material.membrane_damping / dt,
+            );
+            @if(VBD_ORTHOTROPIC) let block = evaluate_orthotropic_membrane(
+                x, incident.corner, triangle.grad1, triangle.grad2, triangle.rest_area,
+                material.orthotropic, start, material.membrane_damping / dt,
             );
             total.force += block.force;
             total.hessian += block.hessian;

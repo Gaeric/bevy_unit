@@ -57,6 +57,7 @@ impl Plugin for ClothPlugin {
         embedded_asset!(app, "solver/vbd/energy/spring.wesl");
         embedded_asset!(app, "solver/vbd/energy/soft_attachment.wesl");
         embedded_asset!(app, "solver/vbd/energy/membrane.wesl");
+        embedded_asset!(app, "solver/vbd/energy/orthotropic.wesl");
         embedded_asset!(app, "solver/vbd/energy/fiber.wesl");
         embedded_asset!(app, "solver/vbd/energy/bending.wesl");
         embedded_asset!(app, "solver/vbd/energy/contact.wesl");

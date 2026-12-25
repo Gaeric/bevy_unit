@@ -46,9 +46,18 @@ pub(crate) enum VbdIncident {
     Hinge { element: u32, corner: u32 },
 }
 
+#[derive(Default)]
+pub(super) struct DirectionalMaterials<'a> {
+    pub local: &'a [[f32; 3]],
+    pub families: &'a [VbdFiber],
+    pub orthotropic: Option<&'a crate::ClothVbdOrthotropic>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct VbdRestData {
     pub membranes: Vec<VbdMembrane>,
+    /// [warp, weft, engineering shear, coupling]. None selects isotropic elasticity.
+    pub orthotropic: Option<[f32; 4]>,
     /// Triangle-major: [directional derivatives of N1 and N2, rest_area * k].
     pub fibers: Vec<[f32; 3]>,
     pub hinges: Vec<VbdHinge>,
@@ -71,7 +80,15 @@ impl VbdRestData {
         anchors: &BTreeSet<u32>,
         material: ClothVbdMaterial,
     ) -> Result<Self, String> {
-        Self::with_elements(particles, indices, anchors, material, None, &[], None)
+        Self::with_elements(
+            particles,
+            indices,
+            anchors,
+            material,
+            None,
+            &[],
+            DirectionalMaterials::default(),
+        )
     }
 
     pub(super) fn with_elements(
@@ -81,7 +98,7 @@ impl VbdRestData {
         material: ClothVbdMaterial,
         settings: Option<&ClothVbdSprings>,
         soft: &[crate::SoftAttachment],
-        fiber_input: Option<(&[VbdFiber], &[[f32; 3]])>,
+        directions: DirectionalMaterials<'_>,
     ) -> Result<Self, String> {
         let mut seen = BTreeSet::new();
         for pin in soft {
@@ -100,7 +117,33 @@ impl VbdRestData {
             return Err("VBD rest positions must be finite in world space".into());
         }
         u32::try_from(particles.len()).map_err(|_| "VBD particle count exceeds u32")?;
-        let (families, local) = fiber_input.unwrap_or_default();
+        let DirectionalMaterials {
+            local,
+            families,
+            orthotropic,
+        } = directions;
+        if let Some(model) = orthotropic {
+            if material.shear != 0.0 || material.area != 0.0 {
+                return Err("orthotropic membrane replaces isotropic shear and area".into());
+            }
+            if settings.is_some_and(|springs| springs.mesh_edge_stiffness.is_some()) {
+                return Err("orthotropic membrane cannot be combined with mesh springs".into());
+            }
+            if ![model.warp, model.weft, model.shear]
+                .into_iter()
+                .all(|k| k.is_finite() && k > 0.0)
+                || !model.coupling.is_finite()
+                || f64::from(model.coupling).powi(2)
+                    >= f64::from(model.warp) * f64::from(model.weft)
+            {
+                return Err("orthotropic stiffness must be finite and positive definite".into());
+            }
+            if let FiberDirection::PerTriangle(directions) = &model.direction
+                && directions.len() != indices.len() / 3
+            {
+                return Err("orthotropic membrane needs one warp direction per triangle".into());
+            }
+        }
         for (i, family) in families.iter().enumerate() {
             if !family.stiffness.is_finite() || family.stiffness <= 0.0 {
                 return Err(format!("VBD fiber {i} needs positive finite stiffness"));
@@ -113,21 +156,32 @@ impl VbdRestData {
         }
         let mut membranes = Vec::new();
         let mut fibers = Vec::new();
-        if material.has_membrane() || !families.is_empty() {
+        if material.has_membrane() || orthotropic.is_some() || !families.is_empty() {
             for (face, triangle) in indices.chunks_exact(3).enumerate() {
                 let ids = [triangle[0], triangle[1], triangle[2]];
-                let Some(membrane) = prepare_membrane(particles, ids)? else {
+                let Some(mut membrane) = prepare_membrane(particles, ids)? else {
                     continue;
                 };
-                for (i, family) in families.iter().enumerate() {
-                    let direction = match &family.direction {
+                let gradients = |axis: &FiberDirection| {
+                    let direction = match axis {
                         FiberDirection::Uniform(direction) => *direction,
                         FiberDirection::PerTriangle(directions) => directions[face],
                     };
-                    let fiber =
-                        prepare_fiber(local, particles, &membrane, direction, family.stiffness)
-                            .map_err(|error| format!("VBD fiber {i}, triangle {face}: {error}"))?;
-                    fibers.push(fiber);
+                    directional_gradients(local, particles, ids, direction)
+                };
+                if let Some(model) = orthotropic {
+                    let warp = gradients(&model.direction)
+                        .map_err(|error| format!("VBD warp, triangle {face}: {error}"))?;
+                    orient_membrane(&mut membrane, particles, warp)?;
+                }
+                for (i, family) in families.iter().enumerate() {
+                    let [g1, g2] = gradients(&family.direction)
+                        .map_err(|error| format!("VBD fiber {i}, triangle {face}: {error}"))?;
+                    let weight = membrane.rest_area * family.stiffness;
+                    if !weight.is_finite() || weight <= 0.0 {
+                        return Err(format!("VBD fiber {i}, triangle {face}: invalid weight"));
+                    }
+                    fibers.push([g1 as f32, g2 as f32, weight]);
                 }
                 membranes.push(membrane);
             }
@@ -161,6 +215,7 @@ impl VbdRestData {
         let mut data = Self {
             soft_count: soft.len() as u32,
             membranes,
+            orthotropic: orthotropic.map(|m| [m.warp, m.weft, m.shear, m.coupling]),
             fibers,
             hinges,
             springs,
@@ -287,14 +342,12 @@ fn prepare_springs(
 
 /// Express the projected local direction in the edge basis. The same coefficients
 /// transport it through the full rest transform, including nonuniform scaling.
-fn prepare_fiber(
+fn directional_gradients(
     local: &[[f32; 3]],
     particles: &[Particle],
-    triangle: &VbdMembrane,
+    ids: [u32; 3],
     direction: Vec3,
-    stiffness: f32,
-) -> Result<[f32; 3], &'static str> {
-    let ids = triangle.particles;
+) -> Result<[f64; 2], &'static str> {
     let [a, b, c] = ids.map(|id| Vec3::from_array(local[id as usize]).as_dvec3());
     let ab = b - a;
     let ac = c - a;
@@ -309,13 +362,32 @@ fn prepare_fiber(
     let v = ab.cross(tangent).dot(normal);
     let [x0, x1, x2] = ids.map(|id| rest_position(particles, id));
     let length = (u * (x1 - x0) + v * (x2 - x0)).length();
-    let g1 = (u / length) as f32;
-    let g2 = (v / length) as f32;
-    let weight = triangle.rest_area * stiffness;
-    if !g1.is_finite() || !g2.is_finite() || !weight.is_finite() || weight <= 0.0 {
+    let g = [u / length, v / length];
+    if g.iter().any(|&x| !(x as f32).is_finite()) {
         return Err("rest coefficients exceed f32 range");
     }
-    Ok([g1, g2, weight])
+    Ok(g)
+}
+
+/// Columns of the inverse rest matrix now reconstruct warp and normal × warp.
+fn orient_membrane(
+    triangle: &mut VbdMembrane,
+    particles: &[Particle],
+    [g1, g2]: [f64; 2],
+) -> Result<(), String> {
+    let [a, b, c] = triangle.particles.map(|id| rest_position(particles, id));
+    let ab = b - a;
+    let ac = c - a;
+    let warp = ab * g1 + ac * g2;
+    let det = ab.cross(ac).length();
+    let h1 = (-warp.dot(ac) / det) as f32;
+    let h2 = (warp.dot(ab) / det) as f32;
+    if !h1.is_finite() || !h2.is_finite() {
+        return Err("VBD weft gradients exceed f32 range".into());
+    }
+    triangle.grad1 = [g1 as f32, h1];
+    triangle.grad2 = [g2 as f32, h2];
+    Ok(())
 }
 
 fn prepare_membrane(particles: &[Particle], ids: [u32; 3]) -> Result<Option<VbdMembrane>, String> {
@@ -472,7 +544,11 @@ mod tests {
             ClothVbdMaterial::default(),
             None,
             &[],
-            Some((&families, &local)),
+            DirectionalMaterials {
+                local: &local,
+                families: &families,
+                orthotropic: None,
+            },
         )
         .unwrap();
         assert_eq!(rest.incidents.len(), 3);
@@ -497,7 +573,11 @@ mod tests {
                 ELASTIC,
                 None,
                 &[],
-                Some((&[VbdFiber { direction, stiffness }], &local)),
+                DirectionalMaterials {
+                    local: &local,
+                    families: &[VbdFiber { direction, stiffness }],
+                    orthotropic: None,
+                },
             )
             .is_err()
         };
@@ -560,7 +640,7 @@ mod tests {
             },
             Some(&settings),
             &[],
-            None,
+            DirectionalMaterials::default(),
         )
         .unwrap();
         assert_eq!(data.membranes.len(), 2);

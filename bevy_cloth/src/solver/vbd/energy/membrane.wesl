@@ -34,11 +34,22 @@ fn evaluate_vbd_membrane(
     // affine in that corner. Clamp only its coefficient, not the force.
     let r = max(area_stress, 0.0) / area_ratio;
     let isotropic = shear * dot(g, g) + r * dot(area_direction, area_direction);
-    var force = -gradient;
-    var hessian = isotropic * IDENTITY_3
+    let hessian = isotropic * IDENTITY_3
         + (lambda - r) * outer_self(area_gradient)
         - r * outer_self(area_direction);
+    return finish_membrane_block(
+        VbdBlock(-gradient, hessian), f0, f1, g, grad1, grad2, rest_area, start, damping_over_dt,
+    );
+}
 
+// Both elastic laws use the same rotation-invariant metric damping and area scaling.
+fn finish_membrane_block(
+    elastic: VbdBlock, f0: vec3<f32>, f1: vec3<f32>, g: vec2<f32>,
+    grad1: vec2<f32>, grad2: vec2<f32>, rest_area: f32,
+    start: array<vec3<f32>, 3>, damping_over_dt: f32,
+) -> VbdBlock {
+    var force = elastic.force;
+    var hessian = elastic.hessian;
     if damping_over_dt > 0.0 {
         // Rate of the metric C = F^T F, not of F itself: a rigid rotation
         // does not change C. The two off-diagonal entries contribute equally.

@@ -108,6 +108,8 @@ struct SolvePipelines {
     layout: BindGroupLayoutDescriptor,
     base: CachedComputePipelineId,
     reinforced: CachedComputePipelineId,
+    orthotropic: CachedComputePipelineId,
+    orthotropic_reinforced: CachedComputePipelineId,
 }
 
 #[derive(Resource)]
@@ -121,7 +123,7 @@ pub(crate) struct VbdPipelines {
     pub gather_contacts: CachedComputePipelineId,
     pub gather_skinned_contacts: CachedComputePipelineId,
     // Keep imported WESL modules resident for the lifetime of the pipelines.
-    _energy_shaders: [Handle<Shader>; 8],
+    _energy_shaders: [Handle<Shader>; 9],
 }
 
 pub(crate) fn init_vbd_pipelines(
@@ -161,7 +163,7 @@ pub(crate) fn init_vbd_pipelines(
                         NonZeroU64::new(size_of::<ConstraintRangeParams>() as u64),
                     ),
                 ),
-                (6, uniform_buffer_sized(false, NonZeroU64::new(32))),
+                (6, uniform_buffer_sized(false, NonZeroU64::new(48))),
                 (7, read_storage(4)),
                 (9, read_storage(size_of::<Incident>() as u64)),
                 (10, read_storage(size_of::<Membrane>() as u64)),
@@ -198,12 +200,19 @@ pub(crate) fn init_vbd_pipelines(
         })
     };
     let queue_solve = |layout: BindGroupLayoutDescriptor, springs: bool| {
-        let variant = |label: &'static str, fibers: bool| {
+        let variant = |fibers: bool, orthotropic: bool| {
+            let mut label = String::from("solve_vbd_color");
             let mut shader_defs = Vec::new();
+            if orthotropic {
+                label.push_str("_orthotropic");
+                shader_defs.push("VBD_ORTHOTROPIC".into());
+            }
             if springs {
+                label.push_str("_springs");
                 shader_defs.push("VBD_SPRINGS".into());
             }
             if fibers {
+                label.push_str("_fibers");
                 shader_defs.push("VBD_FIBERS".into());
             }
             cache.queue_compute_pipeline(ComputePipelineDescriptor {
@@ -215,14 +224,11 @@ pub(crate) fn init_vbd_pipelines(
                 ..default()
             })
         };
-        let (base, reinforced) = if springs {
-            ("solve_vbd_color_springs", "solve_vbd_color_springs_fibers")
-        } else {
-            ("solve_vbd_color", "solve_vbd_color_fibers")
-        };
         SolvePipelines {
-            base: variant(base, false),
-            reinforced: variant(reinforced, true),
+            base: variant(false, false),
+            reinforced: variant(true, false),
+            orthotropic: variant(false, true),
+            orthotropic_reinforced: variant(true, true),
             layout,
         }
     };
@@ -258,6 +264,7 @@ pub(crate) fn init_vbd_pipelines(
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/spring.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/soft_attachment.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/membrane.wesl"),
+            load_embedded_asset!(asset_server.as_ref(), "vbd/energy/orthotropic.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/fiber.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/bending.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/contact.wesl"),
@@ -352,10 +359,11 @@ impl VbdBindings {
                 .expect("spring binding support checked before upload")
         };
         let solve_layout = &variants.layout;
-        let solve_pipeline = if rest.fibers.is_empty() {
-            variants.base
-        } else {
-            variants.reinforced
+        let solve_pipeline = match (rest.orthotropic.is_some(), !rest.fibers.is_empty()) {
+            (false, false) => variants.base,
+            (false, true) => variants.reinforced,
+            (true, false) => variants.orthotropic,
+            (true, true) => variants.orthotropic_reinforced,
         };
         let range_stride = constraint_range_param_stride(device);
         let mut contacts = None;
@@ -378,7 +386,8 @@ impl VbdBindings {
                 &pack_constraint_range_params(&rest.colors, range_stride as usize),
                 BufferUsages::UNIFORM,
             );
-            // The last two material words index the read-only tail of binding 7.
+            let [warp, weft, shear, coupling] = rest.orthotropic.unwrap_or_default();
+            // Material words 6 and 7 index the read-only tail of binding 7.
             let fiber_offset = (rest.offsets.len() + rest.vertices.len()) as u32;
             let fiber_count = rest
                 .fibers
@@ -396,6 +405,10 @@ impl VbdBindings {
                     material.bend_damping.to_bits(),
                     fiber_offset,
                     fiber_count as u32,
+                    warp.to_bits(),
+                    weft.to_bits(),
+                    shear.to_bits(),
+                    coupling.to_bits(),
                 ]),
                 BufferUsages::UNIFORM,
             );

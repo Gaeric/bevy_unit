@@ -26,8 +26,8 @@ use bevy::{
 use bevy_cloth::{
     Cloth, ClothDynamicAttachments, ClothExternalFriction, ClothPlugin, ClothSelfCollision,
     ClothSolver, ClothStepSettings, ClothUniformMass, ClothVbdContact, ClothVbdFibers,
-    ClothVbdMaterial, ClothVbdSprings, CollisionGroup, DynamicAttachment, FiberDirection,
-    FixedAttachment, VbdFiber, VbdSpring, VbdStaticCollider,
+    ClothVbdMaterial, ClothVbdOrthotropic, ClothVbdSprings, CollisionGroup, DynamicAttachment,
+    FiberDirection, FixedAttachment, VbdFiber, VbdSpring, VbdStaticCollider,
 };
 use std::{
     thread,
@@ -118,6 +118,7 @@ fn main() {
         },
         2,
     );
+    let orthotropic_cases = spawn_orthotropic_cases(world, supports_springs);
     let fiber_cases = spawn_fiber_cases(world, supports_springs);
     // Two triangles of one square. Only the upper horizontal edge is reinforced.
     let (patch, fiber_patch) = spawn_case(
@@ -427,7 +428,11 @@ fn main() {
         &fiber_patch,
         &[Vec3::ZERO, 1.25 * Vec3::X, Vec3::Y, 1.125 * Vec3::X + Vec3::Y],
     );
-    for (label, mesh, expected) in fiber_cases.iter().chain(&spring_cases) {
+    for (label, mesh, expected) in orthotropic_cases
+        .iter()
+        .chain(&fiber_cases)
+        .chain(&spring_cases)
+    {
         check(&app, label, mesh, expected);
     }
     // The predictor at x=1.25 is outside the 7/16 clearance of the pin at x=3/4.
@@ -554,6 +559,98 @@ fn main() {
         "expected faster decay with damping, energies: {undamped_energy} and {damped_energy}"
     );
     println!("VBD cloth GPU probe passed");
+}
+
+// One sweep at the predictor: area = 1/2, inertia = 256, only one corner free.
+fn spawn_orthotropic_cases(
+    world: &mut World,
+    supports_springs: bool,
+) -> Vec<(&'static str, Handle<Mesh>, [Vec3; 3])> {
+    let triangle = [Vec3::ZERO, Vec3::X, Vec3::Y];
+    let model = ClothVbdOrthotropic {
+        direction: FiberDirection::Uniform(Vec3::X),
+        warp: 256.0,
+        weft: 128.0,
+        shear: 64.0,
+        coupling: 64.0,
+    };
+    let mut cases = Vec::new();
+    let mut stretch = |label, axis, damping, expected: f32| {
+        let (entity, mesh) = spawn_case(
+            world,
+            &triangle,
+            &[0, 1, 2],
+            &[(0, Vec3::ZERO), (2, Vec3::Y)],
+            64.0 * Vec3::X,
+            ClothVbdMaterial {
+                membrane_damping: damping,
+                ..default()
+            },
+            1,
+        );
+        world.entity_mut(entity).insert(ClothVbdOrthotropic {
+            direction: FiberDirection::Uniform(axis),
+            ..model.clone()
+        });
+        cases.push((label, mesh, [Vec3::ZERO, expected * Vec3::X, Vec3::Y]));
+        entity
+    };
+    // At stretch 5/4 the Green strain is 9/32. Warp force = -45, Hxx = 256+236.
+    stretch("warp", Vec3::X, 0.0, 1.25 - 45.0 / 492.0);
+    stretch("weft", Vec3::Y, 0.0, 1.25 - 22.5 / 374.0);
+    stretch("warp damping", Vec3::X, 1.0, 1.25 - 56.25 / 542.0);
+    let reinforced = stretch("warp + fiber", Vec3::X, 0.0, 1.25 - 61.0 / 556.0);
+    let combined = supports_springs
+        .then(|| stretch("warp + spring + fiber", Vec3::X, 0.0, 1.25 - 77.0 / 620.0));
+    for entity in [Some(reinforced), combined].into_iter().flatten() {
+        world
+            .entity_mut(entity)
+            .insert(ClothVbdFibers(vec![VbdFiber {
+                direction: FiberDirection::Uniform(Vec3::X),
+                stiffness: 128.0,
+            }]));
+    }
+    if let Some(entity) = combined {
+        world.entity_mut(entity).insert(ClothVbdSprings {
+            extra: vec![VbdSpring {
+                particles: [0, 1],
+                stiffness: 64.0,
+                rest_length: None,
+            }],
+            ..default()
+        });
+    }
+
+    // Unit edges with dot product 0.6: no normal strains, only shear stress.
+    let predictor = Vec3::new(0.8, 0.6, 0.0);
+    let (entity, mesh) = spawn_case(
+        world,
+        &triangle,
+        &[0, 1, 2],
+        &[(0, Vec3::ZERO), (2, Vec3::Y)],
+        256.0 * (predictor - Vec3::X),
+        default(),
+        1,
+    );
+    world.entity_mut(entity).insert(model.clone());
+    // [[337.92,61.44],[61.44,334.08]] dx = [0,-19.2].
+    let dx = Vec3::new(61.44, -337.92, 0.0) * (19.2 / 109117.44);
+    cases.push(("shear", mesh, [Vec3::ZERO, predictor + dx, Vec3::Y]));
+
+    // Free origin: grad(gamma) = (-1.25,-1,0), so [[551,80],[80,397]] dx = [45,9].
+    let (entity, mesh) = spawn_case(
+        world,
+        &triangle,
+        &[0, 1, 2],
+        &[(1, 1.25 * Vec3::X), (2, Vec3::Y)],
+        Vec3::ZERO,
+        default(),
+        1,
+    );
+    world.entity_mut(entity).insert(model);
+    let dx = Vec3::new(17145.0, 1359.0, 0.0) / 212347.0;
+    cases.push(("warp-weft coupling", mesh, [dx, 1.25 * Vec3::X, Vec3::Y]));
+    cases
 }
 
 // One sweep tests the local blocks at the prediction, not final equilibrium.
@@ -741,7 +838,14 @@ fn pipelines_ready(app: &App) -> bool {
     };
     let supports_springs = world.resource::<RenderDevice>().limits().max_storage_buffers_per_shader_stage >= 8;
     if supports_springs
-        && !(available("solve_vbd_color_springs") && available("solve_vbd_color_springs_fibers"))
+        && ![
+            "solve_vbd_color_springs",
+            "solve_vbd_color_springs_fibers",
+            "solve_vbd_color_orthotropic_springs",
+            "solve_vbd_color_orthotropic_springs_fibers",
+        ]
+        .into_iter()
+        .all(available)
     {
         return false;
     }
@@ -757,6 +861,8 @@ fn pipelines_ready(app: &App) -> bool {
         "predict_vbd",
         "solve_vbd_color",
         "solve_vbd_color_fibers",
+        "solve_vbd_color_orthotropic",
+        "solve_vbd_color_orthotropic_fibers",
         "reset_vbd_contacts",
         "gather_vbd_contacts",
         "gather_vbd_skinned_contacts",

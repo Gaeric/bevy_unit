@@ -242,6 +242,22 @@
    与 =Cloth= 同时添加 =ClothSoftAttachments(vec![SoftAttachment { particle: 0, target: Some(joint), position: Vec3::ZERO, stiffness: 256.0 }])=。
    =position= 是目标局部点，=target: None= 时为固定世界点。目标无效沿用上次有效位置，首次缺失则用静止位置。每帧采样一次，不向目标反馈力。
    每个自由粒子最多一个软挂点，不与硬挂点重叠。刚度为正有限值（N/m）。执行 =vbd-cloth= 检查固定和移动目标。
+** VBD 正交各向异性膜
+   在 =ClothSolver::Vbd= 下同时添加以下组件。数值仅用于演示，不是实测材料参数。
+   #+begin_src rust
+     (
+         ClothVbdMaterial::default(),
+         ClothVbdOrthotropic {
+             direction: FiberDirection::Uniform(Vec3::X),
+             warp: 256.0, weft: 128.0, shear: 64.0, coupling: 64.0,
+         },
+     )
+   #+end_src
+   - 替代原膜弹性，原 =ClothVbdMaterial= 的 =shear= 和 =area= 必须为零，不可与整网弹簧同时使用。仍支持膜阻尼、铰链、局部弹簧和纤维增强。
+   - 经向沿用下节的局部方向输入（统一或逐面），纬向在世界静止面内与经向正交。不依赖 UV。
+   - 四项单位均为 N/m。经向、纬向和工程剪切刚度须为正。耦合可正可负，须满足 =coupling² < warp × weft= 。它不是泊松比。
+   - 采用正交 StVK 模型。经纬 Green 应变 e、f 和工程剪应变 γ 对应单位静止面积能量 =½(warp × e² + weft × f² + 2 × coupling × e × f + shear × γ²)= 。适用于小到中等应变，严重压缩或塌缩时不保证恢复。
+   - 用 =vbd-cloth= 核对经纬拉伸、剪切、耦合、阻尼和增强组合。
 ** VBD 纤维增强
    添加 =Cloth= 时可与 =ClothVbdMaterial= 一起提供多组仅受拉纤维，例如：
    #+begin_src rust

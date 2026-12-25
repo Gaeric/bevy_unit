@@ -300,6 +300,7 @@ pub(super) struct MeshFeatures<'a> {
     pub uniform_mass: bool,
     pub springs: Option<&'a ClothVbdSprings>,
     pub fibers: Option<&'a crate::ClothVbdFibers>,
+    pub orthotropic: Option<&'a crate::ClothVbdOrthotropic>,
     pub soft: Option<&'a crate::ClothSoftAttachments>,
     pub long_range: Option<ClothLongRangeAttachments>,
     pub self_collision: Option<ClothSelfCollision>,
@@ -316,12 +317,16 @@ pub(super) fn prepare_mesh(
         uniform_mass,
         springs,
         fibers,
+        orthotropic,
         soft,
         long_range,
         self_collision,
     }: MeshFeatures<'_>,
 ) -> Result<PreparedCloth, String> {
     let solver = solver.into();
+    if orthotropic.is_some() && !matches!(solver, MeshSolver::Vbd { .. }) {
+        return Err("ClothVbdOrthotropic requires ClothSolver::Vbd".into());
+    }
     if fibers.is_some() && !matches!(solver, MeshSolver::Vbd { .. }) {
         return Err("ClothVbdFibers requires ClothSolver::Vbd".into());
     }
@@ -381,7 +386,11 @@ pub(super) fn prepare_mesh(
                 material,
                 springs,
                 soft.map_or(&[], |pins| pins.0.as_slice()),
-                fibers.map(|families| (families.0.as_slice(), positions)),
+                super::vbd::DirectionalMaterials {
+                    local: positions,
+                    families: fibers.map_or(&[], |families| families.0.as_slice()),
+                    orthotropic,
+                },
             )?;
             (
                 Vec::new(),
@@ -665,6 +674,103 @@ mod tests {
         assert_eq!(rest.incidents.len(), 5 * 2 + 4);
         assert!(!rest.vertices.contains(&0));
         assert_eq!(cloth.particles[0].position, [10.0, 0.0, 0.0]);
+    }
+
+    fn orthotropic() -> crate::ClothVbdOrthotropic {
+        crate::ClothVbdOrthotropic {
+            direction: crate::FiberDirection::Uniform(Vec3::X),
+            warp: 4.0,
+            weft: 1.0,
+            shear: 2.0,
+            coupling: -0.5,
+        }
+    }
+
+    #[test]
+    fn vbd_orthotropic_frame_follows_local_warp_after_nonuniform_scale() {
+        let model = crate::ClothVbdOrthotropic {
+            direction: crate::FiberDirection::PerTriangle(vec![Vec3::ONE, Vec3::Y]),
+            ..orthotropic()
+        };
+        let prepared = prepare_mesh(
+            &hinge_mesh(),
+            &GlobalTransform::from(Transform::from_scale(Vec3::new(2.0, 1.0, 1.0))),
+            &config(),
+            &[],
+            MeshSolver::Vbd {
+                material: default(),
+                contact_stiffness: 0.0,
+            },
+            MeshFeatures {
+                orthotropic: Some(&model),
+                ..default()
+            },
+        )
+        .unwrap();
+        let ConstraintSchedule::Vbd { rest, .. } = &prepared.schedule else {
+            panic!("expected VBD");
+        };
+        assert_eq!(rest.orthotropic, Some([4.0, 1.0, 2.0, -0.5]));
+        assert_eq!(rest.membranes.len(), 2);
+        assert_eq!(rest.incidents.len(), 6);
+        let expected = [Vec3::new(2.0, 1.0, 0.0).normalize(), Vec3::Y];
+        for (face, warp) in rest.membranes.iter().zip(expected) {
+            let [a, b, c] = face
+                .particles
+                .map(|id| Vec3::from_array(prepared.particles[id as usize].position));
+            let column = |i: usize| (b - a) * face.grad1[i] + (c - a) * face.grad2[i];
+            assert!(column(0).distance(warp) < 1e-6);
+            assert!(column(1).distance(Vec3::Z.cross(warp)) < 1e-6);
+        }
+    }
+
+    #[test]
+    fn vbd_orthotropic_rejects_invalid_or_duplicate_membranes() {
+        let prepare = |model, solver, material, springs| {
+            prepare_mesh(
+                &hinge_mesh(),
+                &GlobalTransform::IDENTITY,
+                &config(),
+                &[],
+                MeshSolver::resolve(solver, Some(material), None, false).unwrap(),
+                MeshFeatures {
+                    orthotropic: Some(&model),
+                    springs,
+                    ..default()
+                },
+            )
+        };
+        let vbd = ClothSolver::Vbd;
+        for coupling in [-2.0, 2.0, 3.0, f32::NAN] {
+            let mut model = orthotropic();
+            model.coupling = coupling;
+            assert!(prepare(model, vbd, default(), None).is_err());
+        }
+        for direction in [
+            crate::FiberDirection::Uniform(Vec3::Z),
+            crate::FiberDirection::PerTriangle(vec![Vec3::X]),
+        ] {
+            let mut model = orthotropic();
+            model.direction = direction;
+            assert!(prepare(model, vbd, default(), None).is_err());
+        }
+        let isotropic = ClothVbdMaterial {
+            shear: 1.0,
+            ..default()
+        };
+        assert!(prepare(orthotropic(), vbd, isotropic, None).is_err());
+        let springs = ClothVbdSprings {
+            mesh_edge_stiffness: Some(1.0),
+            ..default()
+        };
+        assert!(prepare(orthotropic(), vbd, default(), Some(&springs)).is_err());
+        for solver in [
+            ClothSolver::Jacobi,
+            ClothSolver::ColoredGs,
+            ClothSolver::TinyNedoV3,
+        ] {
+            assert!(prepare(orthotropic(), solver, default(), None).is_err());
+        }
     }
 
     #[test]
