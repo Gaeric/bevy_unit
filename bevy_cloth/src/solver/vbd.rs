@@ -116,7 +116,7 @@ pub(crate) struct VbdPipelines {
     pub gather_contacts: CachedComputePipelineId,
     pub gather_skinned_contacts: CachedComputePipelineId,
     // Keep imported WESL modules resident for the lifetime of the pipelines.
-    _energy_shaders: [Handle<Shader>; 6],
+    _energy_shaders: [Handle<Shader>; 7],
 }
 
 pub(crate) fn init_vbd_pipelines(
@@ -231,6 +231,7 @@ pub(crate) fn init_vbd_pipelines(
             load_embedded_asset!(asset_server.as_ref(), "vbd_energy.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/inertia.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/spring.wesl"),
+            load_embedded_asset!(asset_server.as_ref(), "vbd/energy/soft_attachment.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/membrane.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/bending.wesl"),
             load_embedded_asset!(asset_server.as_ref(), "vbd/energy/contact.wesl"),
@@ -260,7 +261,7 @@ impl VbdBindings {
         let particle_count = u64::from(step.particle_count);
         let largest_storage = [
             rest.springs.len() as u64 * size_of::<RestSpring>() as u64,
-            particle_count * 32, // x_n and y, each with a vec4 stride
+            particle_count * 32 + u64::from(rest.soft_count) * 16, // x_n, y, soft targets
             (rest.offsets.len() as u64 + rest.vertices.len() as u64) * 4,
             if contact_stiffness > 0.0 && !rest.colors.is_empty() {
                 particle_count * CONTACT_STRIDE
@@ -373,6 +374,11 @@ impl VbdBindings {
                         kind: 1,
                         element,
                         corner,
+                    },
+                    VbdIncident::SoftAttachment { element } => Incident {
+                        kind: 3,
+                        element,
+                        corner: 0,
                     },
                     VbdIncident::Spring { element, corner } => Incident {
                         kind: 2,

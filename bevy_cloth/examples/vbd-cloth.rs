@@ -82,6 +82,19 @@ fn main() {
         .max_storage_buffers_per_shader_stage >= 8;
     let world = app.world_mut();
     let triangle = [Vec3::ZERO, Vec3::X, Vec3::Y];
+    let soft_target = world.spawn(Transform::from_translation(Vec3::X)).id();
+    let (soft_entity, soft_mesh) = spawn_case(
+        world, &triangle, &[0, 1, 2], &[(2, Vec3::Y)], Vec3::ZERO,
+        ClothVbdMaterial::default(), 2,
+    );
+    world.entity_mut(soft_entity).insert(bevy_cloth::ClothSoftAttachments(vec![
+        bevy_cloth::SoftAttachment {
+            particle: 1, target: None, position: Vec3::X * 3.0, stiffness: 256.0,
+        },
+        bevy_cloth::SoftAttachment {
+            particle: 0, target: Some(soft_target), position: Vec3::X, stiffness: 256.0,
+        },
+    ]));
     let (_, inertia) = spawn_case(
         world,
         &triangle,
@@ -369,6 +382,8 @@ fn main() {
             .unwrap()
             .translation = rotate * shell[particle];
     }
+    // Move the target after upload: world point becomes 4, not the initial 2.
+    app.world_mut().get_mut::<Transform>(soft_target).unwrap().translation = 3.0 * Vec3::X;
     // The pin samples are taken in PostUpdate. Submit them before the first tick.
     app.update();
     app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
@@ -388,6 +403,8 @@ fn main() {
         &membrane,
         &[Vec3::ZERO, (8.0 / 7.0) * Vec3::X, Vec3::Y],
     );
+    // k = m/h²: each free point moves halfway from its predictor to the target.
+    check(&app, "soft targets", &soft_mesh, &[2.0 * Vec3::X, 2.0 * Vec3::X, Vec3::Y]);
     for (label, mesh, expected) in &spring_cases {
         check(&app, label, mesh, expected);
     }

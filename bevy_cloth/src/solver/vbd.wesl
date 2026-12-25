@@ -1,6 +1,7 @@
 import super::layout::{Particle, StepParams, ConstraintRangeParams};
 import super::vbd_energy::{IDENTITY_3, NormalContact, Winner, ContactRecord};
 import super::vbd::energy::inertia::evaluate_vbd_inertia;
+import super::vbd::energy::soft_attachment::evaluate_soft_attachment;
 @if(VBD_SPRINGS)
 import super::vbd::energy::spring::evaluate_vbd_spring;
 import super::vbd::energy::membrane::evaluate_vbd_membrane;
@@ -202,6 +203,13 @@ fn solve_vbd_color(@builtin(global_invocation_id) invocation: vec3<u32>) {
     var total = evaluate_vbd_inertia(particle.position, predicted, particle.inv_mass, dt);
     for (var i = vertex_schedule[vertex]; i < vertex_schedule[vertex + 1u]; i += 1u) {
         let incident = incidents[i];
+        if incident.kind == 3u {
+            let soft = substep_positions[2u * step.particle_count + incident.element];
+            let block = evaluate_soft_attachment(particle.position, soft.xyz, soft.w);
+            total.force += block.force;
+            total.hessian += block.hessian;
+            continue;
+        }
         @if(VBD_SPRINGS) if incident.kind == 2u {
             let spring = springs[incident.element];
             let other = spring.particles[1u - incident.corner];

@@ -1,4 +1,4 @@
-//! Sample dynamic hard pins after world transforms propagate.
+//! Sample hard and soft attachment targets after world transforms propagate.
 
 use bevy::{
     prelude::*,
@@ -63,6 +63,57 @@ pub(crate) fn update_attachment_targets(
             };
             if targets.0[index].position != position {
                 targets.0[index].position = position;
+            }
+        }
+    }
+}
+
+/// Frozen target definitions, in the same order as the soft incidents' indices.
+#[derive(Component)]
+pub(crate) struct PreparedSoftPins(pub Vec<crate::SoftAttachment>);
+
+/// Each vec4 holds world position and stiffness. No hard-pin position overwrite.
+#[derive(Component, Clone, ExtractComponent)]
+#[extract_app(RenderApp)]
+#[extract_component_filter(Changed<SoftTargets>)]
+pub(crate) struct SoftTargets(pub Vec<[f32; 4]>);
+
+fn soft_sample(pin: &crate::SoftAttachment, transforms: &Query<&GlobalTransform>) -> Option<Vec3> {
+    let point = match pin.target {
+        Some(entity) => transforms.get(entity).ok()?.transform_point(pin.position),
+        None => pin.position,
+    };
+    point.is_finite().then_some(point)
+}
+
+impl SoftTargets {
+    pub fn initialize(
+        prepared: &PreparedCloth,
+        pins: &[crate::SoftAttachment],
+        transforms: &Query<&GlobalTransform>,
+    ) -> Self {
+        let mut values = Vec::with_capacity(pins.len());
+        for pin in pins {
+            let point = soft_sample(pin, transforms).unwrap_or_else(|| {
+                Vec3::from_array(prepared.particles[pin.particle as usize].position)
+            });
+            values.push(point.extend(pin.stiffness).to_array());
+        }
+        Self(values)
+    }
+}
+
+pub(crate) fn update_soft_targets(
+    mut cloths: Query<(&PreparedSoftPins, &mut SoftTargets)>,
+    transforms: Query<&GlobalTransform>,
+) {
+    for (pins, mut targets) in &mut cloths {
+        for (i, pin) in pins.0.iter().enumerate() {
+            if pin.target.is_some() && let Some(point) = soft_sample(pin, &transforms) {
+                let value = point.extend(pin.stiffness).to_array();
+                if targets.0[i] != value {
+                    targets.0[i] = value;
+                }
             }
         }
     }

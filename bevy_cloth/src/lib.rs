@@ -16,6 +16,6 @@ pub use components::{
     Cloth, ClothDynamicAttachments, ClothExternalFriction, ClothLongRangeAttachments,
     ClothSelfCollision, ClothSolver, ClothStepSettings, ClothUniformMass, ClothVbdContact,
     ClothVbdMaterial, ClothVbdSprings, CollisionGroup, DynamicAttachment, FixedAttachment,
-    MeshCollider, VbdSpring, VbdStaticCollider,
+    ClothSoftAttachments, MeshCollider, SoftAttachment, VbdSpring, VbdStaticCollider,
 };
 pub use plugin::ClothPlugin;

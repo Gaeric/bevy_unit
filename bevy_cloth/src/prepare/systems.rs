@@ -33,6 +33,7 @@ pub(crate) fn prepare_added_cloths(
             Option<&ClothVbdContact>,
             Has<ClothUniformMass>,
             Option<&ClothDynamicAttachments>,
+            Option<&crate::ClothSoftAttachments>,
             Option<&ClothLongRangeAttachments>,
             Option<&ClothExternalFriction>,
             Option<&ClothSelfCollision>,
@@ -52,6 +53,7 @@ pub(crate) fn prepare_added_cloths(
         vbd_contact,
         uniform_mass,
         dynamic,
+        soft,
         long_range,
         friction,
         self_collision,
@@ -98,6 +100,7 @@ pub(crate) fn prepare_added_cloths(
             super::mesh::MeshFeatures {
                 uniform_mass,
                 springs,
+                soft,
                 long_range: long_range.copied(),
                 self_collision: self_collision.copied(),
             },
@@ -152,6 +155,13 @@ pub(crate) fn prepare_added_cloths(
         } else {
             let targets = AttachmentTargets::initialize(&mut prepared, pins, &transforms);
             entity_commands.insert((PreparedDynamicPins(pins.to_vec()), targets));
+        }
+        use super::attachments::{PreparedSoftPins, SoftTargets};
+        if let Some(soft) = soft.filter(|pins| !pins.0.is_empty()) {
+            let targets = SoftTargets::initialize(&prepared, &soft.0, &transforms);
+            entity_commands.insert((PreparedSoftPins(soft.0.clone()), targets));
+        } else {
+            entity_commands.remove::<(PreparedSoftPins, SoftTargets)>();
         }
         entity_commands.insert((prepared, step_params, NoFrustumCulling));
     }

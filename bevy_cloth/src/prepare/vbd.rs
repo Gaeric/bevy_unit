@@ -40,6 +40,7 @@ pub(crate) struct RestSpring {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VbdIncident {
+    SoftAttachment { element: u32 },
     Spring { element: u32, corner: u32 },
     Membrane { element: u32, corner: u32 },
     Hinge { element: u32, corner: u32 },
@@ -50,6 +51,7 @@ pub(crate) struct VbdRestData {
     pub membranes: Vec<VbdMembrane>,
     pub hinges: Vec<VbdHinge>,
     pub springs: Vec<RestSpring>,
+    pub soft_count: u32,
     /// CSR: vertex i gathers incidents[offsets[i]..offsets[i + 1]].
     pub offsets: Vec<u32>,
     pub incidents: Vec<VbdIncident>,
@@ -67,16 +69,27 @@ impl VbdRestData {
         anchors: &BTreeSet<u32>,
         material: ClothVbdMaterial,
     ) -> Result<Self, String> {
-        Self::with_springs(particles, indices, anchors, material, None)
+        Self::with_elements(particles, indices, anchors, material, None, &[])
     }
 
-    pub(super) fn with_springs(
+    pub(super) fn with_elements(
         particles: &[Particle],
         indices: &[u32],
         anchors: &BTreeSet<u32>,
         material: ClothVbdMaterial,
         settings: Option<&ClothVbdSprings>,
+        soft: &[crate::SoftAttachment],
     ) -> Result<Self, String> {
+        let mut seen = BTreeSet::new();
+        for pin in soft {
+            let id = pin.particle;
+            if id as usize >= particles.len() || anchors.contains(&id) || !seen.insert(id) {
+                return Err(format!("soft attachment {id} requires a unique free particle"));
+            }
+            if !pin.position.is_finite() || !pin.stiffness.is_finite() || pin.stiffness <= 0.0 {
+                return Err(format!("invalid soft attachment position or stiffness for {id}"));
+            }
+        }
         if particles
             .iter()
             .any(|p| !Vec3::from_array(p.position).is_finite())
@@ -117,8 +130,10 @@ impl VbdRestData {
             Some(settings) => prepare_springs(particles, indices, material, settings)?,
             None => Vec::new(),
         };
-        let (offsets, incidents) = build_incidence(particles.len(), &membranes, &hinges, &springs)?;
+        let (offsets, incidents) =
+            build_incidence(particles.len(), &membranes, &hinges, &springs, soft)?;
         let mut data = Self {
+            soft_count: soft.len() as u32,
             membranes,
             hinges,
             springs,
@@ -145,6 +160,7 @@ impl VbdRestData {
             let end = self.offsets[vertex + 1] as usize;
             for &incident in &self.incidents[start..end] {
                 let neighbors: &[u32] = match incident {
+                    VbdIncident::SoftAttachment { .. } => continue,
                     VbdIncident::Membrane { element, .. } => {
                         &self.membranes[element as usize].particles
                     }
@@ -279,15 +295,18 @@ fn build_incidence(
     membranes: &[VbdMembrane],
     hinges: &[VbdHinge],
     springs: &[RestSpring],
+    soft: &[crate::SoftAttachment],
 ) -> Result<(Vec<u32>, Vec<VbdIncident>), String> {
-    let count = 3 * membranes.len() as u64 + 4 * hinges.len() as u64 + 2 * springs.len() as u64;
+    let count = 3 * membranes.len() as u64 + 4 * hinges.len() as u64
+        + 2 * springs.len() as u64 + soft.len() as u64;
     let count = u32::try_from(count).map_err(|_| "VBD incident count exceeds u32")?;
     let mut offsets = vec![0_u32; vertex_count + 1];
     let vertices = membranes
         .iter()
         .flat_map(|membrane| membrane.particles)
         .chain(hinges.iter().flat_map(|hinge| hinge.particles))
-        .chain(springs.iter().flat_map(|spring| spring.particles));
+        .chain(springs.iter().flat_map(|spring| spring.particles))
+        .chain(soft.iter().map(|pin| pin.particle));
     for vertex in vertices {
         offsets[vertex as usize + 1] += 1;
     }
@@ -338,6 +357,9 @@ fn build_incidence(
                 },
             );
         }
+    }
+    for (element, pin) in soft.iter().enumerate() {
+        insert(pin.particle, VbdIncident::SoftAttachment { element: element as u32 });
     }
     Ok((offsets, incidents))
 }
@@ -408,7 +430,7 @@ mod tests {
                 rest_length: Some(0.25),
             }],
         };
-        let data = VbdRestData::with_springs(
+        let data = VbdRestData::with_elements(
             &particles(&HINGE),
             &HINGE_INDICES,
             &BTreeSet::new(),
@@ -417,6 +439,7 @@ mod tests {
                 ..ELASTIC
             },
             Some(&settings),
+            &[],
         )
         .unwrap();
         assert_eq!(data.membranes.len(), 2);

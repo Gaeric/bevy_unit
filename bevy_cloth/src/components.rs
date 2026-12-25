@@ -154,6 +154,23 @@ pub struct ClothSelfCollision {
     pub neighbor_capacity: u32,
 }
 
+/// VBD-only elastic targets. Add with Cloth; only target transforms update at runtime.
+#[derive(Component, Debug, Default)]
+pub struct ClothSoftAttachments(pub Vec<SoftAttachment>);
+
+/// Zero-rest-length connection to a prescribed point, not a hard pin.
+#[derive(Clone, Copy, Debug)]
+pub struct SoftAttachment {
+    /// One soft attachment per free particle.
+    pub particle: u32,
+    /// None means a fixed world point. Otherwise follow this entity's GlobalTransform.
+    pub target: Option<Entity>,
+    /// Local offset for an entity target, world position otherwise.
+    pub position: Vec3,
+    /// Positive finite stiffness in N/m.
+    pub stiffness: f32,
+}
+
 /// A particle constrained to a fixed world-space position, not a distance limit.
 #[derive(Clone, Copy, Debug)]
 pub struct FixedAttachment {

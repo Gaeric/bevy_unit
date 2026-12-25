@@ -299,6 +299,7 @@ fn apply_area_weighted_mass(
 pub(super) struct MeshFeatures<'a> {
     pub uniform_mass: bool,
     pub springs: Option<&'a ClothVbdSprings>,
+    pub soft: Option<&'a crate::ClothSoftAttachments>,
     pub long_range: Option<ClothLongRangeAttachments>,
     pub self_collision: Option<ClothSelfCollision>,
 }
@@ -313,6 +314,7 @@ pub(super) fn prepare_mesh(
     MeshFeatures {
         uniform_mass,
         springs,
+        soft,
         long_range,
         self_collision,
     }: MeshFeatures<'_>,
@@ -320,6 +322,9 @@ pub(super) fn prepare_mesh(
     let solver = solver.into();
     if springs.is_some() && !matches!(solver, MeshSolver::Vbd { .. }) {
         return Err("ClothVbdSprings requires ClothSolver::Vbd".into());
+    }
+    if soft.is_some() && !matches!(solver, MeshSolver::Vbd { .. }) {
+        return Err("ClothSoftAttachments requires ClothSolver::Vbd".into());
     }
     let (positions, indices) = validate_inputs(mesh, transform, config)?;
     let anchors = validate_attachments(positions.len(), config, dynamic)?;
@@ -364,8 +369,14 @@ pub(super) fn prepare_mesh(
             if long_range.is_some() {
                 return Err("VBD does not yet support LRA".into());
             }
-            let rest =
-                VbdRestData::with_springs(&particles, &indices, &anchors, material, springs)?;
+            let rest = VbdRestData::with_elements(
+                &particles,
+                &indices,
+                &anchors,
+                material,
+                springs,
+                soft.map_or(&[], |pins| pins.0.as_slice()),
+            )?;
             (
                 Vec::new(),
                 Vec::new(),

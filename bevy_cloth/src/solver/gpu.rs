@@ -71,7 +71,11 @@ impl ClothBuffers {
         if uses_energy {
             // Keep the history prefix shared with velocity reconstruction. Energy solvers
             // writes the fixed inertia targets in the second half on prediction.
-            previous_positions.resize(2 * prepared.particles.len(), [0.0; 4]);
+            let soft_count = match &prepared.schedule {
+                ConstraintSchedule::Vbd { rest, .. } => rest.soft_count as usize,
+                _ => 0,
+            };
+            previous_positions.resize(2 * prepared.particles.len() + soft_count, [0.0; 4]);
         }
         let storage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
         let uniform = BufferUsages::UNIFORM | BufferUsages::COPY_DST;

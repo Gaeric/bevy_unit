@@ -212,6 +212,7 @@ impl NeuralCloth {
             topology.extend(match entry {
                 VbdIncident::Membrane { element, corner } => [0, element, corner],
                 VbdIncident::Hinge { element, corner } => [1, element, corner],
+                VbdIncident::SoftAttachment { .. } => return Err("tinyNeDO does not support soft pins".into()),
                 VbdIncident::Spring { .. } => return Err("tinyNeDO does not support springs".into()),
             });
         }

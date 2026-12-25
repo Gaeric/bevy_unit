@@ -55,6 +55,7 @@ impl Plugin for ClothPlugin {
         embedded_asset!(app, "solver/vbd_energy.wesl");
         embedded_asset!(app, "solver/vbd/energy/inertia.wesl");
         embedded_asset!(app, "solver/vbd/energy/spring.wesl");
+        embedded_asset!(app, "solver/vbd/energy/soft_attachment.wesl");
         embedded_asset!(app, "solver/vbd/energy/membrane.wesl");
         embedded_asset!(app, "solver/vbd/energy/bending.wesl");
         embedded_asset!(app, "solver/vbd/energy/contact.wesl");
@@ -77,6 +78,7 @@ impl Plugin for ClothPlugin {
                 ExtractResourcePlugin::<ClothTicks>::default(),
                 ExtractComponentPlugin::<PreparedCloth>::default(),
                 ExtractComponentPlugin::<pin_targets::AttachmentTargets>::default(),
+                ExtractComponentPlugin::<pin_targets::SoftTargets>::default(),
                 ExtractComponentPlugin::<StepParams>::default(),
                 ExtractComponentPlugin::<ClothStepSettings>::default(),
             ))
@@ -86,6 +88,7 @@ impl Plugin for ClothPlugin {
                 (
                     prepare::prepare_added_cloths,
                     pin_targets::update_attachment_targets,
+                    pin_targets::update_soft_targets,
                 )
                     .after(TransformSystems::Propagate),
             )
@@ -142,6 +145,7 @@ impl Plugin for ClothPlugin {
                 (
                     upload::upload_cloths,
                     gpu_pins::upload_attachment_targets,
+                    gpu_pins::upload_soft_targets,
                     collider_gpu::upload_colliders,
                     collider_transform::prepare_transform_bind_groups,
                     collider_refit::prepare_refits,

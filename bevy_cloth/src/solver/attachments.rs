@@ -121,6 +121,26 @@ impl GpuAttachments {
     }
 }
 
+/// The first 2N vec4s are owned by prediction and velocity reconstruction.
+pub(crate) fn upload_soft_targets(
+    queue: Res<RenderQueue>,
+    cloths: Query<(
+        &ClothBuffers,
+        &crate::prepare::attachments::SoftTargets,
+        Ref<crate::prepare::PreparedCloth>,
+    ), Changed<crate::prepare::attachments::SoftTargets>>,
+) {
+    for (gpu, targets, prepared) in &cloths {
+        let crate::prepare::ConstraintSchedule::Vbd { rest, .. } = &prepared.schedule else {
+            continue;
+        };
+        if rest.soft_count as usize == targets.0.len() && rest.soft_count > 0 {
+            let offset = prepared.particles.len() as u64 * 32;
+            queue.write_buffer(&gpu.previous_positions, offset, bytemuck::cast_slice(&targets.0));
+        }
+    }
+}
+
 pub(crate) fn upload_attachment_targets(
     queue: Res<RenderQueue>,
     cloths: Query<(&GpuAttachments, &AttachmentTargets), Changed<AttachmentTargets>>,
