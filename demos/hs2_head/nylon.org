@@ -1,0 +1,96 @@
+#+title: Soft Nylon V1 — 材质研究与跨工程复用
+#+date: 2026-12-26
+#+startup: content
+
+* 交接结论
+  保留 Step 3 作为视觉基准。目标是透出暖色肤色、轮廓自然变暗、纵向光带连续。
+  Step 1、2 获得视觉认可；Step 3 可接受，但尚不能证明比 Step 2 更好。
+  暂停在 hs2_head 开发实验室、UI 和微观纹理。待目标工程当前阶段结束，复用其光照和对比工具。
+
+* 版本记录
+  | Commit  | 阶段   | 研究内容                               |
+  |---------+--------+----------------------------------------|
+  | e38a8dc | Legacy | 旧版纤维、闪点与袜口，未达到视觉目标   |
+  | b91ad23 | Step 1 | 纯透射基准，保留底层皮肤光照           |
+  | 765ec18 | Step 2 | 在透射上增加柔和的各向异性环境反射     |
+  | 84b2622 | Step 3 | 调整皮肤高光与丝光遮蔽，作为复用基准   |
+
+  从仓库根目录查看 Soft Nylon V1 的[[file:../../assets/materials/shaders/hs2_head_body_material.wesl][身体 Shader]]，不必切换分支：
+  #+begin_src bash
+    git show 84b2622:assets/materials/shaders/hs2_head_body_material.wesl
+  #+end_src
+
+* 迁移配方（不依赖 HS2 模型）
+  直接在不透明皮肤的材质上分层，不需要第二层网格或透明混合。所有颜色在色调映射前计算。
+  下面是当前 Shader 的等价计算顺序，非物理标定的多层 BSDF。
+
+  输入：C 为覆盖强度 [0,1]，N、V 为单位世界法线及指向相机的方向，U 为纵向单位轴。
+  τ 为经验光学厚度：Sheer 0.20，Smoke 0.45。正视透射率分别约 82%、64%，不是 Denier。
+  #+begin_example
+  nv = saturate(dot(N, V))
+  T = exp(-tau / max(nv, 0.05))
+  scatter = C * (1 - T)
+
+  // Step 3：先调整皮肤，再执行一次引擎 PBR。Step 1、2 跳过这两行。
+  skin.F0 *= 1 - scatter                       // 非金属介质，见下方 Bevy 换算
+  skin.perceptualRoughness = mix(r, max(r, 0.72), scatter)  // r 为原始值
+  L = shadeSkin(skin)
+
+  // Step 2、3：单条柔光带。Step 1 或无环境贴图时 S = 0。
+  along = U - N * dot(U, N)                    // 不归一化，朝上处平滑退化
+  B = normalize(N + 0.75 * along * dot(V, along))
+  R = reflect(-V, B)
+  E = prefilteredEnvironment(B, R, perceptualRoughness = 0.47)
+  across = dot(cross(U, N), V)
+  band = exp(-3.5 * across^2) * smoothstep(0.1, 0.6, nv)
+  S = E * 0.085 * band                         // E 与 L 曝光一致
+  rgb = mix(L, L * T + S * specularOcclusion, C)  // Step 2 遮蔽系数取 1
+  #+end_example
+
+  - Bevy 的介质 F0 = 0.16 × reflectance²，因此代码将 reflectance 乘 sqrt(1 - scatter)，不要再缩放一次 F0。
+  - Bevy 的 L 已乘曝光，环境采样返回的 radiance 尚未乘曝光。若目标引擎统一在后处理曝光，勿额外乘曝光。
+  - 当前直接光由皮肤 PBR 处理；独立丝光只采样环境，横向权重由视角决定。不是各向异性 GGX，也不保证任意光照下成立。
+  - 保留平滑透射和单一宽光带。旧版用噪声同时调制反射方向、强度和密度，叠加窄次高光、固定边缘光与闪点，画面显得杂乱。未逐项消融，不将原因归给某一项。
+
+* 仅本演示使用的适配层
+  - [[file:src/ext_mat/body.rs][BodyMaterialExt / sync_nylon]]：Vec4 为开关、预设编号（1/8）、丝光倍率（1）、保留位。8 不是厚度倍率。
+  - =nylonCoverage= 限定 Torso_ 静止姿态、10 倍根缩放、世界 y × 0.1 < 1.115 且原始 UV.x < 0.505。换模型应改为材质遮罩，不照搬坐标。
+  - =nylonSheen= 取世界 Y 为纵轴，改用随角色变形的织物方向后需复查弯腿与 UV 接缝。空探针范围仅用于相机环境贴图。目标引擎应接自己的反射探针。
+  - 旧皮肤贴图在 PBR 前对 HSV 的 V 取四次方根。这是演示的肤色处理，不属于尼龙模型。
+
+* 复现与已有证据
+  根目录执行，本地 Bevy 0.20.1，记录时引擎 HEAD =a0577b5c6= 。
+  #+begin_src bash
+    cargo run -p hs2_head -- -o -l --leg-view --nylon --smoke
+  #+end_src
+  N 切换皮肤/丝袜，H 切换 Sheer/Smoke。勿用 bake。[[file:src/main.rs][setup_camera / added_lights]]：
+  相机 (4, 6, 8.25) 看向 (0, 6, -0.25)，环境光 1000，Pisa IBL 2500，天空盒 5000，
+  方向光 20000 lux、无阴影，指向光源约 (-0.462, 0.707, -0.535)。曝光和色调映射沿用该版本默认值。
+
+  Vulkan llvmpipe，1920×1080。[[file:src/headless.rs][Headless]] 默认 40 帧曾截到纯黑；验证副本改为 140 帧，仓库未改。
+  无窗口运行会写 output/00000.png，先备份。[[file:output/nylon-step3-comparison.png][Step 2/3 对比图]] 仅在本工作区，output/ 被 Git 忽略。
+  关闭丝袜时两版 RGB 逐像素相同。小腿矩形 [810,900) × [480,770) 内，RGB 绝对差转灰度的均值：
+  Smoke 2.54、Sheer 1.52（0–255）。说明改动小，不代表更接近目标。未验证动态稳定性或 GPU 耗时。
+
+  艺术参考：[[https://www.bilibili.com/video/BV1KJ411u7wo?t=116.6][BV1KJ411u7wo，P1 01:56.6]]，取得 852×480 视频流。横截面按宽度归一化，5×5 像素平均灰度：
+  | 样本（像素区间、行）              | 10% | 30% | 50% | 70% | 90% |
+  |----------------------------------+-----+-----+-----+-----+-----|
+  | 视频 x=348..443，y=45            | 106 | 130 | 106 |  77 |  26 |
+  | Step 2 Smoke x=744..937，y=60    | 114 | 129 | 137 | 132 | 117 |
+  | Step 3 Smoke 同上                | 110 | 127 | 133 | 128 | 113 |
+  单条截面中参考亮区偏左、右侧明显更暗。本演示更平坦。非同机位、照明、几何或曝光，
+  也不是分离出的镜面反射；不能据此拟合 τ、评判 BRDF 或设为像素验收阈值。
+
+* 在目标工程重启时先回答一个问题
+  光带是否跟随真实光照，还是主要跟随相机？固定曝光、色调映射和姿态，在相同皮肤基底上对比
+  裸肤、仅透射和 V1。分别只转方向光、只转环境、只转相机，观察独立丝光与最终画面。
+  方向光单独旋转时，V1 的环境丝光本身不应移动。若目标需要直接光驱动丝光，再比较各向异性 GGX；
+  若仅近景缺细节，再评估带距离过滤的织纹。无须预先实现完整实验室。
+
+* 参考索引（各自能回答什么）
+  - [[https://blog.selfshadow.com/publications/s2013-shading-course/rad/s2013_pbs_rad_notes.pdf][The Order: 1886，SIGGRAPH 2013，第 5–9 页]]：实物样本库与圆柱布光方法，不照搬天鹅绒模型。
+  - [[https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@14.0/manual/master-stack-fabric.html][Unity HDRP Fabric]] / [[https://github.com/Unity-Technologies/Graphics/blob/master/Packages/com.unity.render-pipelines.high-definition/Runtime/Material/Fabric/Fabric.hlsl][Fabric.hlsl]]：Silk 的直接光 GGX 与环境反射近似，不是丝袜透射模型。
+  - [[https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/SheenCloth][Khronos Sheen Cloth]] / [[https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/AnisotropyRotationTest][Anisotropy Rotation Test]]：分开验证织物光泽与切线旋转。
+  - [[https://www.jstage.jst.go.jp/article/jte/50/1/50_1_12/_article/-char/en][Control of Sheerness in Pantyhose Fabric]]：比较同光照下穿着前后明度差的均值和标准差；不是 Step 2/3 截图差。
+  - [[https://projects.shuangz.com/vol2surf-tvcg19/vol2surf-tvcg19.pdf][Realtime Rendering of Thin Fabrics]] / [[https://projects.shuangz.com/practical_knit-egsr21/practical_knit-egsr21.pdf][Knitted Fabrics]] / [[https://www.cs.cornell.edu/projects/ctcloth/][Cornell CT Cloth]]：跨尺度过滤、针织结构及实物对照。
+  - [[https://projects.shuangz.com/mechcloth-tvcg19/mechcloth-tvcg19.pdf][Mechanics-Aware Modeling of Cloth Appearance]]：形变与外观耦合，V1 未实现。
