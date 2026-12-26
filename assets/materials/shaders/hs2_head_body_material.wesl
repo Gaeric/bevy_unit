@@ -44,6 +44,19 @@ struct Yarn {
     shift:vec2f, width:vec2f, knit:f32,
 }
 struct StrandResult { diffuse:vec3f, specular:vec3f, transmission:f32 }
+fn rand2(p:vec2f)->f32 {
+    let v=fract(vec3f(p.xyx)*vec3f(.1031,.1030,.0973));
+    let t=v+dot(v,v.yzx+33.33);
+    return fract((t.x+t.y)*t.z);
+}
+// A continuous material-space field for fibre density and slight irregularity.
+fn yarnNoise(q:vec2f)->f32 {
+    let p=floor(q);
+    let u=fract(q);
+    let w=u*u*(3.-2.*u);
+    return mix(mix(rand2(p),rand2(p+vec2f(1,0)),w.x),
+               mix(rand2(p+vec2f(0,1)),rand2(p+vec2f(1,1)),w.x),w.y)-.5;
+}
 // Approximate the pixel integral for each reciprocal lattice vector separately.
 // Taper out near Nyquist, retaining the DC term under minification.
 fn wale(q:vec3f,phase:vec3f,gradX:vec2f,gradY:vec2f)->vec3f {
@@ -61,34 +74,37 @@ fn fibreVeil(n:vec3f, axis:vec3f, v:vec3f, l:vec3f, stitch:vec2f, area:f32, twis
     let b=cross(n,t);
     let h=normalize(l+v+vec3f(.000001));
     let hr=normalize(rimDirection+v+vec3f(.000001));
-    let coord=stitch;
+    let drift=vec2f(yarnNoise(stitch*.162),yarnNoise(stitch*.182+17.));
+    let hair=vec2f(yarnNoise(stitch*.41),yarnNoise(stitch*.43-53.));
+    let coord=stitch+.419*drift+.297*hair;
     let wave=wale(vec3f(coord,coord.x-coord.y),vec3f(jitter,jitter.x-jitter.y),gradX,gradY);
     let footprint=max(length(gradX),length(gradY));
     let textureLevel=clamp(mat.knit,0.,1.35)*(1.-.98*smoothstep(.38,.795,footprint));
+    let pile=yarnNoise(coord*.72+3.5);
     let loops=dot(wave,vec3f(.81,.89,.783));
     // Add a sharper filament only where it can be resolved.
     let point=max(0.,loops);
-    let tufts=loops+.217*(point*point-.365);
-    let fibers=max(.011,1.+textureLevel*tufts);
+    let tufts=loops+.217*(point*point-.365)+.253*pile;
+    let fibers=max(.011,1.+textureLevel*tufts)*(1.+.74*pile*textureLevel);
     let thread=.62*wave.x-.38*wave.y;
     let stretch=1./clamp(area,.75,1.55);
-    let tau=mat.opticalDepth*mix(1.,stretch,.48)*max(.12,1.+textureLevel*(.71*thread-.544*loops));
+    let tau=mat.opticalDepth*mix(1.,stretch,.48)*max(.12,1.+textureLevel*(.71*thread+1.20*pile-.544*loops));
     let through=exp(-tau/max(.205,nv));
     let film=mix(mat.color*incident,skinLit,through);
     let across=atan2(dot(b,h),dot(n,h));
-    let theta=(vec2f(across+.026*textureLevel*thread)+vec2f(twist,0.)-mat.shift)/mat.width;
+    let theta=(vec2f(across+.026*textureLevel*(pile+thread))+vec2f(twist,0.)-mat.shift)/mat.width;
     let lobes=exp2(-theta*theta);
     let base=lobes.x*(.128+.872*fibers);
     let flash=fibers*mix(1.,.46+.43*fibers,textureLevel);
     let glints=lobes.y*max(0.,flash)*secondary;
-    let grazing=(atan2(dot(b,hr),dot(n,hr))-mat.shift.x)/.094;
+    let grazing=(atan2(dot(b,hr),dot(n,hr))-mat.shift.x+.029*pile)/.094;
     // Crossed courses have a different frequency from the three fundamental
     // yarn directions. Keep their phase on the fabric during camera motion.
-    let crossing=1.902*stitch.x-stitch.y;
+    let crossing=1.902*stitch.x-stitch.y+.106*hair.x;
     let cut=1.-smoothstep(.394,.582,max(abs(1.902*gradX.x-gradX.y),abs(1.902*gradY.x-gradY.y)));
     let knot=cut*cos(6.2831853*crossing);
     let lobe=exp2(-grazing*grazing);
-    let glint=.45+textureLevel*(.78*loops+.962*knot);
+    let glint=.45+textureLevel*(.78*loops+.962*knot+3.28*pile);
     let rim=lobe*max(0.,glint);
     let indirectOnly=1.-smoothstep(.028,.073,incident.x);
     let coverage=mix(lobe*smoothstep(.0002,.003,rimLight.x)*indirectOnly,lobes.x,rearScatter);
@@ -111,18 +127,25 @@ fn applyNylon(uv:vec2f, p:vec3f, n:vec3f, v:vec3f, lit:vec3f, light:vec3f, param
     let dx=dpdx(course);
     let dy=dpdy(course);
     if(params.x<=0. || p.y>=1.115 || uv.x>=.505) {return lit;}
+    let perPixel=max(length(dx),length(dy));
+    let resolved=1.-smoothstep(.36,.87,perPixel);
     let lateral=select(79.,0.,p.x>0.);
-    let stitch=course+vec2f(0.,lateral);
+    let stitch=course+vec2f(0.,lateral)+vec2f(.24,-.14)*edge*yarnNoise(course*.032);
     let bend=smoothstep(.25,.53,p.y)*(1.-smoothstep(.59,.78,p.y));
     let axis=normalize(vec3f(-sign(p.x)*.058*bend,1.,.18*bend-.04));
     let nl=dot(n,light);
     let L=dot(max(lit,vec3f(0.)),vec3f(.2126,.7152,.0722));
     let scale=sqrt(max(.0,L)*.48);
     let contrast=smoothstep(-.12,.62,nl);
+    let grain=yarnNoise(stitch*.72+25.);
+    let uneven=yarnNoise(stitch*.109);
+    let run=yarnNoise(stitch*vec2f(.255,.128)+11.);
+    let warp=yarnNoise(stitch*vec2f(.071,.019)+3.7);
+    let filters=1.-smoothstep(.76,1.84,perPixel);
     let threadDetail=clamp(params.w,0.,1.5)*mix(.25,1.,edge);
     let daylight=smoothstep(.1,1.44,L);
     let dense=saturate((params.y-1.)/7.);
-    let tau=(.116+.09*dense)*params.y;
+    let tau=(.116+.09*dense)*params.y*(1.+.039*uneven+.026*warp);
     let yarn=Yarn(vec3f(.009,.0075,.011),tau,vec3f(.866,.967,1.105),
         params.z,vec2f(-.01,-.072),vec2f(.161,.053),
         (.287-.170*dense)*threadDetail);
@@ -130,10 +153,12 @@ fn applyNylon(uv:vec2f, p:vec3f, n:vec3f, v:vec3f, lit:vec3f, light:vec3f, param
     let sheen=.91;
     let drive=vec3f(scale)*(.142+.169*contrast)*sheen*(1.-.29*daylight);
     let rim=scale*vec3f(.104,.11,.119)*.7;
-    let trans=fibreVeil(n,axis,v,light,stitch,1.+.12*bend,0.,yarn,
+    let trans=fibreVeil(n,axis,v,light,stitch,1.+.12*bend,.028*warp+.009*uneven,yarn,
         lit*mix(vec3f(1.006,.997,1.01),vec3f(.855,.921,1.02),dense),
         vec3f(2.36*L),drive,secondary,normalize(vec3f(.8,.34,.15)),rim,0.,vec2f(0.),dx,dy);
-    return mix(lit,trans.diffuse+trans.specular,saturate(params.x));
+    let absorb=threadDetail*(.021*uneven+.017*filters*run+.041*resolved*grain);
+    let diffuseColor=trans.diffuse*(1.+absorb);
+    return mix(lit,diffuseColor+trans.specular,saturate(params.x));
 }
 
 @fragment
