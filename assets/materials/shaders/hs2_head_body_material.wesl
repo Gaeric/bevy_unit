@@ -5,6 +5,7 @@
 import bevy_pbr::render::{
     forward_io::{FragmentOutput, VertexOutput},
     mesh_bindings::mesh,
+    mesh_view_bindings::lights,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
@@ -37,19 +38,58 @@ struct BodyMaterialExtIndices {
 @group(constants::MATERIAL_BIND_GROUP) @binding(202) var<uniform> nylon_data: vec4f;
 }
 
+// Directions in one space, colours in linear RGB. Evaluate in a fragment shader.
+struct Yarn {
+    color:vec3f, opticalDepth:f32, tint:vec3f, shine:f32,
+    shift:vec2f, width:vec2f,
+}
+struct StrandResult { diffuse:vec3f, specular:vec3f, transmission:f32 }
+fn fibreVeil(n:vec3f, axis:vec3f, v:vec3f, l:vec3f,
+             mat:Yarn, skinLit:vec3f, incident:vec3f, specLight:vec3f, secondary:f32,
+             rimDirection:vec3f, rimLight:vec3f)->StrandResult {
+    let nv=saturate(dot(n,v));
+    let projected=axis-n*dot(axis,n);
+    let t=select(normalize(projected),vec3f(1.,0.,0.),dot(projected,projected)<.000001);
+    let b=cross(n,t);
+    let h=normalize(l+v+vec3f(.000001));
+    let hr=normalize(rimDirection+v+vec3f(.000001));
+    let through=exp(-mat.opticalDepth/max(.205,nv));
+    let film=mix(mat.color*incident,skinLit,through);
+    let across=atan2(dot(b,h),dot(n,h));
+    let theta=(vec2f(across)-mat.shift)/mat.width;
+    let lobes=exp2(-theta*theta);
+    let strands=lobes.x;
+    let glints=lobes.y*secondary;
+    let grazing=(atan2(dot(b,hr),dot(n,hr))-mat.shift.x)/.094;
+    let rim=exp2(-grazing*grazing)*.45;
+    let reflected=mat.tint*mat.shine*((strands+glints)*specLight+rim*rimLight)*smoothstep(.0,.2,nv);
+    return StrandResult(film,reflected,through);
+}
+
 // hs2_body_greybox_mini_2.glb / Torso_ / rest pose.
 // p in metres, N, V, L in the same frame. Inputs & output are scene linear.
 // params: blend, optical-depth scale (1 sheer, 8 smoke), shine, thread detail.
-fn applyNylon(uv:vec2f, p:vec3f, n:vec3f, v:vec3f, lit:vec3f, params:vec4f)->vec3f{
+fn applyNylon(uv:vec2f, p:vec3f, n:vec3f, v:vec3f, lit:vec3f, light:vec3f, params:vec4f)->vec3f{
     if(params.x<=0. || p.y>=1.115 || uv.x>=.505) {return lit;}
-    let nv=saturate(dot(n,v));
+    let bend=smoothstep(.25,.53,p.y)*(1.-smoothstep(.59,.78,p.y));
+    let axis=normalize(vec3f(-sign(p.x)*.058*bend,1.,.18*bend-.04));
+    let nl=dot(n,light);
     let L=dot(max(lit,vec3f(0.)),vec3f(.2126,.7152,.0722));
+    let scale=sqrt(max(.0,L)*.48);
+    let contrast=smoothstep(-.12,.62,nl);
+    let daylight=smoothstep(.1,1.44,L);
     let dense=saturate((params.y-1.)/7.);
     let tau=(.116+.09*dense)*params.y;
-    let through=exp(-tau/max(.205,nv));
-    let skinLit=lit*mix(vec3f(1.006,.997,1.01),vec3f(.855,.921,1.02),dense);
-    let film=mix(vec3f(.009,.0075,.011)*vec3f(2.36*L),skinLit,through);
-    return mix(lit,film,saturate(params.x));
+    let yarn=Yarn(vec3f(.009,.0075,.011),tau,vec3f(.866,.967,1.105),
+        params.z,vec2f(-.01,-.072),vec2f(.161,.053));
+    let secondary=.34;
+    let sheen=.91;
+    let drive=vec3f(scale)*(.142+.169*contrast)*sheen*(1.-.29*daylight);
+    let rim=scale*vec3f(.104,.11,.119)*.7;
+    let trans=fibreVeil(n,axis,v,light,yarn,
+        lit*mix(vec3f(1.006,.997,1.01),vec3f(.855,.921,1.02),dense),
+        vec3f(2.36*L),drive,secondary,normalize(vec3f(.8,.34,.15)),rim);
+    return mix(lit,trans.diffuse+trans.specular,saturate(params.x));
 }
 
 @fragment
@@ -92,9 +132,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
   @else
   let params = nylon_data;
 
-  // Undo the demo's root scale.
+  var light_dir = normalize(vec3f(-0.54, 0.66, 0.52));
+  if lights.n_directional_lights > 0u {
+    light_dir = lights.directional_lights[0].direction_to_light;
+  }
+
+  // Keep derivatives in uniform control flow. Undo the demo's root scale.
   let shaded = applyNylon(in.uv, in.world_position.xyz * 0.1,
-      normalize(pbr_input.N), normalize(pbr_input.V), out.color.rgb, params);
+      normalize(pbr_input.N), normalize(pbr_input.V), out.color.rgb, light_dir, params);
   out.color = vec4f(shaded, out.color.a);
   out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 
