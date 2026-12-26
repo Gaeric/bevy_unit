@@ -20,6 +20,7 @@ mod camera;
 mod ext_mat;
 mod headless;
 mod mat_convert;
+mod portrait;
 mod raytracing;
 mod sphere;
 
@@ -50,6 +51,7 @@ enum View {
     Front,
     Profile,
     Eyes,
+    Ear,
     Bust,
     Original,
 }
@@ -64,6 +66,12 @@ struct Args {
     /// Use the original ambient-only lighting for comparisons.
     #[arg(long)]
     flat: bool,
+    /// Low fill and a grazing rear light for the transmission test.
+    #[arg(long, conflicts_with_all = ["light", "flat"])]
+    backlight: bool,
+    /// Cumulative forward material stages. Baseline uses the baked PBR maps.
+    #[arg(long, value_enum, default_value = "baseline", conflicts_with_all = ["extended", "raytracing"])]
+    stage: portrait::Stage,
     #[arg(short = 'r', long, conflicts_with = "extended")]
     raytracing: bool,
 
@@ -159,6 +167,8 @@ fn main() {
     app.insert_resource(GlobalAmbientLight {
         brightness: if args.light || args.flat {
             1000.0
+        } else if args.backlight {
+            15.0
         } else {
             45.0
         },
@@ -197,6 +207,7 @@ fn setup_camera(mut commands: Commands, args: Res<Args>, mut images: ResMut<Asse
         View::Front => (Vec3::new(0.0, 18.83, 0.2), 0.0, 9.0, 0.10, 20.5),
         View::Profile => (Vec3::new(0.0, 19.04, 0.0), 71.0, 9.0, -1.20, 18.0),
         View::Eyes => (Vec3::new(0.0, 18.90, 0.65), 0.0, 6.0, 0.0, 7.0),
+        View::Ear => (Vec3::new(0.05, 18.74, 0.10), 66.0, 9.0, -1.15, 11.5),
         View::Bust => (Vec3::new(0.0, 17.77, 0.0), -16.0, 13.0, 0.70, 24.0),
         View::Original => (Vec3::new(0.0, 15.0, 0.0), 0.0, 20.0, 3.0, 45.0),
     };
@@ -281,12 +292,17 @@ fn key_transform(offset: Vec2) -> Transform {
     Transform::from_translation(position).looking_at(Vec3::ZERO, Dir3::Y)
 }
 
-fn studio_lights(camera: On<Add<Camera3d>>, mut commands: Commands, server: Res<AssetServer>) {
+fn studio_lights(
+    camera: On<Add<Camera3d>>,
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    args: Res<Args>,
+) {
     commands.insert_resource(ClearColor(Color::srgb_u8(34, 42, 56)));
     commands.entity(camera.entity).insert(EnvironmentMapLight {
         diffuse_map: server.load("environment_maps/pisa_diffuse_rgb9e5_zstd.ktx2"),
         specular_map: server.load("environment_maps/pisa_specular_rgb9e5_zstd.ktx2"),
-        intensity: 475.0,
+        intensity: if args.backlight { 230.0 } else { 475.0 },
         ..default()
     });
     // Warm key with contact-hardening shadows. Concentrate the first
@@ -295,7 +311,7 @@ fn studio_lights(camera: On<Add<Camera3d>>, mut commands: Commands, server: Res<
         StudioKey,
         DirectionalLight {
             color: Color::srgb(1.0, 0.935, 0.86),
-            illuminance: 3150.0,
+            illuminance: if args.backlight { 780.0 } else { 3150.0 },
             shadow_maps_enabled: true,
             soft_shadow_size: Some(0.09),
             shadow_depth_bias: 0.006,
@@ -316,7 +332,7 @@ fn studio_lights(camera: On<Add<Camera3d>>, mut commands: Commands, server: Res<
     commands.spawn((
         PointLight {
             color: Color::srgb(1.0, 0.95, 0.92),
-            intensity: 160_000.0,
+            intensity: if args.backlight { 52_000.0 } else { 160_000.0 },
             radius: 0.63,
             range: 14.0,
             ..default()
@@ -326,8 +342,12 @@ fn studio_lights(camera: On<Add<Camera3d>>, mut commands: Commands, server: Res<
     // A cool edge separates the unlit side of the hair from the backdrop.
     commands.spawn((
         DirectionalLight {
-            color: Color::srgb(0.72, 0.84, 1.0),
-            illuminance: 3250.0,
+            color: if args.backlight {
+                Color::WHITE
+            } else {
+                Color::srgb(0.72, 0.84, 1.0)
+            },
+            illuminance: if args.backlight { 7800.0 } else { 3250.0 },
             shadow_maps_enabled: true,
             shadow_depth_bias: 0.006,
             ..default()
@@ -338,7 +358,12 @@ fn studio_lights(camera: On<Add<Camera3d>>, mut commands: Commands, server: Res<
             ..default()
         }
         .build(),
-        Transform::from_xyz(0.78, 0.55, -0.85).looking_at(Vec3::ZERO, Dir3::Y),
+        if args.backlight {
+            Transform::from_xyz(-0.38, -0.05, -1.0)
+        } else {
+            Transform::from_xyz(0.78, 0.55, -0.85)
+        }
+        .looking_at(Vec3::ZERO, Dir3::Y),
     ));
 }
 
