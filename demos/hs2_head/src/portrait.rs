@@ -1,6 +1,7 @@
 //! View-dependent forward shading on top of the common compute-baked textures.
 use bevy::{
     image::{ImageLoaderSettings, ImageSampler},
+    mesh::VertexAttributeValues,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::render_resource::AsBindGroup,
@@ -106,9 +107,69 @@ pub fn specialize(
     } else if args.stage >= Stage::Hair
         && let Some(index) = hair_index(label)
     {
+        if index == 1 {
+            fit_crown(world, entity);
+        }
         let params = Vec4::new(f32::from(index), 1.0, 1.0, 1.0);
         attach(world, entity, base, Fiber { params });
     }
+}
+
+// In this GLB local -Z is up. The upper edge of hair_.001 protrudes
+// 12 mm above the smooth backing sheets. Ease it towards the scalp while
+// preserving the loose side locks, tie and source mesh asset.
+fn crown_fit(z: f32) -> (f32, f32) {
+    let u = ((-z - 1.17) / 0.54).clamp(0.0, 1.0);
+    let scale = 1.0 - (0.083 / 0.54) * 6.0 * u * (1.0 - u);
+    (z + 0.083 * u * u * (3.0 - 2.0 * u), scale)
+}
+
+fn fit_crown(world: &mut World, entity: Entity) {
+    let Some(source) = world.get::<Mesh3d>(entity) else {
+        return;
+    };
+    let Some(mut mesh) = world.resource::<Assets<Mesh>>().get(&source.0).cloned() else {
+        return;
+    };
+    let Some(VertexAttributeValues::Float32x3(positions)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return;
+    };
+    if positions.len() != 5145 {
+        warn!("Unknown hair cap layout. Skipping the HS2 crown fit.");
+        return;
+    }
+    let scale: Vec<_> = positions
+        .iter_mut()
+        .map(|point| {
+            let (height, gradient) = crown_fit(point[2]);
+            point[2] = height;
+            gradient
+        })
+        .collect();
+    // Transform the tangent by the Jacobian and normal by its inverse transpose.
+    if let Some(VertexAttributeValues::Float32x3(normals)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+    {
+        for (n, s) in normals.iter_mut().zip(&scale) {
+            *n = Vec3::new(n[0], n[1], n[2] / s)
+                .normalize_or_zero()
+                .to_array();
+        }
+    }
+    if let Some(VertexAttributeValues::Float32x4(tangents)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_TANGENT)
+    {
+        for (t, s) in tangents.iter_mut().zip(&scale) {
+            *t = Vec3::new(t[0], t[1], t[2] * s)
+                .normalize_or_zero()
+                .extend(t[3])
+                .to_array();
+        }
+    }
+    let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
+    world.entity_mut(entity).insert(Mesh3d(handle));
 }
 
 fn hair_index(label: &str) -> Option<u8> {
@@ -126,6 +187,19 @@ fn hair_index(label: &str) -> Option<u8> {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn crown_fit_preserves_orientation_and_leaves_base_fixed() {
+        for i in -180..80 {
+            let z = i as f32 * 0.01;
+            let (height, scale) = crown_fit(z);
+            assert!((0.76..=1.0).contains(&scale));
+            assert!(height >= z && height <= z + 0.084);
+            if z >= -1.17 {
+                assert_eq!((height, scale), (z, 1.0));
+            }
+        }
+    }
 
     #[test]
     fn all_seven_hair_sheets_use_distinct_indices() {
