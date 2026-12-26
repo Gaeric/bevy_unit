@@ -411,7 +411,8 @@ pub const EYES: EyeTextureSet = EyeTextureSet {
         "materials/c_t_eye_00-DXT1.dds",
         TextureInterpolation::Linear,
     ),
-    pupil: TextureSlot::linear_clipped(
+    // The eye bake clips UVs explicitly so it works without ClampToBorder.
+    pupil: TextureSlot::linear_clamped_mask(
         "materials/c_m_eye_01_Texture3.png",
         TextureInterpolation::Linear,
     ),

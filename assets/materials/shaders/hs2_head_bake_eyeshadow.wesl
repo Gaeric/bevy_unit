@@ -2,9 +2,7 @@
 //
 // Mirrors the fragment-shader assignment in
 // `hs2_head_eyeshadow_material.wgsl`: the sampled eyeshadow texture's alpha
-// channel carries the mask; the base color is a fixed dark value.
-//
-//   base_color = vec4(0.016, 0.016, 0.016, eyeshadow_color.a)
+// channel carries the mask. Keep tint and opacity on the material.
 //
 // Lighting / post-processing are NOT baked; the output is later sampled as
 // `StandardMaterial::base_color_texture`.
@@ -15,7 +13,7 @@ var eyeshadow_texture: texture_2d<f32>;
 var eyeshadow_sampler: sampler;
 
 @group(0) @binding(62)
-var output: texture_storage_2d<rgba16float, read_write>;
+var output: texture_storage_2d<rgba8unorm, write>;
 
 @compute @workgroup_size(8, 8, 1)
 fn bake(@builtin(global_invocation_id) invocation_id: vec3<u32>) {
@@ -26,7 +24,7 @@ fn bake(@builtin(global_invocation_id) invocation_id: vec3<u32>) {
 
     let eyeshadow_color = textureSampleLevel(eyeshadow_texture, eyeshadow_sampler, uv, 0.0);
 
-    let final_color = vec4<f32>(0.016, 0.016, 0.016, eyeshadow_color.a);
+    let final_color = vec4<f32>(1.0, 1.0, 1.0, eyeshadow_color.a);
 
     textureStore(output, location, final_color);
 }

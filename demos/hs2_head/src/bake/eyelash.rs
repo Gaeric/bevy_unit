@@ -8,7 +8,9 @@ use crate::bake::{
     BakeChannel, BakeOutputSpec, BakeRecipe, BakedMaterial, MaterialBaker, RecipeMat, textures,
 };
 
-const SIZE: UVec2 = UVec2::new(1024, 1024);
+// Preserve the DXT1 mask's full horizontal resolution. Eight bits suffice
+// for its coverage and keep this bake at the previous 8 MiB.
+const SIZE: UVec2 = UVec2::new(2048, 1024);
 const EYELASH_LABEL: &str = "eyelash";
 const EYELASH_BAKE_SHADER_ASSET_PATH: &str = "materials/shaders/hs2_head_bake_eyelash.wesl";
 
@@ -18,7 +20,7 @@ pub struct EyelashBake {
     #[sampler(61, visibility(compute))]
     eyelash_texture: Handle<Image>,
 
-    #[storage_texture(62, image_format = Rgba16Float, access = ReadWrite)]
+    #[storage_texture(62, image_format = Rgba8Unorm, access = WriteOnly)]
     output: Handle<Image>,
 }
 
@@ -41,7 +43,7 @@ impl BakeRecipe for EyelashBake {
     fn output_specs() -> &'static [super::BakeOutputSpec] {
         &[BakeOutputSpec {
             channel: BakeChannel::BaseColor,
-            format: TextureFormat::Rgba16Float,
+            format: TextureFormat::Rgba8Unorm,
         }]
     }
 
@@ -57,9 +59,14 @@ impl BakeRecipe for EyelashBake {
 
     fn material(&self, _asset_server: &AssetServer) -> Self::Output {
         StandardMaterial {
-            base_color: Color::WHITE,
+            // A deep, warm lash pigment. Keep the fine tips translucent.
+            base_color: Color::linear_rgb(0.024, 0.014, 0.010),
             base_color_texture: Some(self.output.clone()),
             alpha_mode: AlphaMode::Blend,
+            double_sided: true,
+            cull_mode: None,
+            perceptual_roughness: 0.59,
+            reflectance: 0.42,
             ..default()
         }
     }

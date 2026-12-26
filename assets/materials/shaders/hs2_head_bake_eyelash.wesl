@@ -1,13 +1,5 @@
-// Eyelash texture baking.
-//
-// Mirrors the fragment-shader assignment in `hs2_head_eyelashes_material.wgsl`
-// (non-bindless branch): the sampled DXT texture's R channel carries the
-// eyelash alpha mask, so we bake
-//
-//   base_color = vec4(0.0, color.g, color.b, color.r)
-//
-// into the output texture. Lighting / post-processing are NOT baked; the
-// output is later sampled as `StandardMaterial::base_color_texture`.
+// Only R is authored coverage. G/B contain DXT1 artifacts, not pigmentation.
+// White RGB lets StandardMaterial tint both opaque and fading tips equally.
 
 @group(0) @binding(60)
 var eyelash_texture: texture_2d<f32>;
@@ -15,18 +7,15 @@ var eyelash_texture: texture_2d<f32>;
 var eyelash_sampler: sampler;
 
 @group(0) @binding(62)
-var output: texture_storage_2d<rgba16float, read_write>;
+var output: texture_storage_2d<rgba8unorm, write>;
 
 @compute @workgroup_size(8, 8, 1)
 fn bake(@builtin(global_invocation_id) invocation_id: vec3<u32>) {
-    let out_size = vec2<f32>(textureDimensions(output));
-    let location = vec2<i32>(i32(invocation_id.x), i32(invocation_id.y));
-
-    let uv = (vec2<f32>(invocation_id.xy) + vec2(0.5)) / out_size;
-
-    let eyelash_color = textureSampleLevel(eyelash_texture, eyelash_sampler, uv, 0.0);
-
-    let final_color = vec4<f32>(0.0, eyelash_color.g, eyelash_color.b, eyelash_color.r);
-
-    textureStore(output, location, final_color);
+    let size = textureDimensions(output);
+    if any(invocation_id.xy >= size) {
+        return;
+    }
+    let uv = (vec2<f32>(invocation_id.xy) + vec2<f32>(0.5)) / vec2<f32>(size);
+    let coverage = textureSampleLevel(eyelash_texture, eyelash_sampler, uv, 0.0).r;
+    textureStore(output, vec2<i32>(invocation_id.xy), vec4<f32>(1.0, 1.0, 1.0, coverage));
 }

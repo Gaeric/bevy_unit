@@ -18,7 +18,7 @@ pub struct EyeshadowBake {
     #[sampler(61, visibility(compute))]
     eyeshadow_texture: Handle<Image>,
 
-    #[storage_texture(62, image_format = Rgba16Float, access = ReadWrite)]
+    #[storage_texture(62, image_format = Rgba8Unorm, access = WriteOnly)]
     output: Handle<Image>,
 }
 
@@ -41,7 +41,7 @@ impl BakeRecipe for EyeshadowBake {
     fn output_specs() -> &'static [BakeOutputSpec] {
         &[BakeOutputSpec {
             channel: BakeChannel::BaseColor,
-            format: TextureFormat::Rgba16Float,
+            format: TextureFormat::Rgba8Unorm,
         }]
     }
 
@@ -57,7 +57,11 @@ impl BakeRecipe for EyeshadowBake {
 
     fn material(&self, _asset_server: &AssetServer) -> Self::Output {
         StandardMaterial {
-            base_color: Color::WHITE,
+            // A second shell over the eye simulates lid occlusion. Keep it
+            // matte so that only the corneal surface produces a catchlight.
+            base_color: Color::linear_rgba(0.0165, 0.0165, 0.0165, 0.52),
+            perceptual_roughness: 1.0,
+            reflectance: 0.0,
             base_color_texture: Some(self.output.clone()),
             alpha_mode: AlphaMode::Blend,
             ..default()
