@@ -126,6 +126,7 @@ fn applyNylon(uv:vec2f, p:vec3f, n:vec3f, v:vec3f, lit:vec3f, light:vec3f, param
     // Take derivatives before rejecting other body islands or inactive materials.
     let dx=dpdx(course);
     let dy=dpdy(course);
+    let width=max(fwidth(p.y),.00019);
     if(params.x<=0. || p.y>=1.115 || uv.x>=.505) {return lit;}
     let perPixel=max(length(dx),length(dy));
     let resolved=1.-smoothstep(.36,.87,perPixel);
@@ -147,16 +148,24 @@ fn applyNylon(uv:vec2f, p:vec3f, n:vec3f, v:vec3f, lit:vec3f, light:vec3f, param
     let threadDetail=clamp(params.w,0.,1.5)*mix(.25,1.,edge);
     let daylight=smoothstep(.1,1.44,L);
     let dense=saturate((params.y-1.)/7.);
-    let tau=(.116+.09*dense)*params.y*(1.+.039*uneven+.026*warp);
+    // Two rounded elastic edges, a shallow contact shadow and a denser weave.
+    let delta=p.y-.539+.0032*n.z+.0015*n.x*sign(p.x)+.00031*warp;
+    let line=abs(delta)-.019;
+    let band=1.-smoothstep(-.73*width,.73*width,line);
+    let lip=exp2(-pow(abs(line+.00085)/(.00044+width*.42),2.));
+    let edgeShadow=exp2(-pow(abs(line-.00072)/.00135,2.));
+    let ridge=lip*sign(delta)*sign(line+.00085)*.128;
+    let normal=normalize(n-axis*ridge);
+    let tau=(.116+.09*dense)*params.y*(1.+.039*uneven+.026*warp)+band*4.38;
     let yarn=Yarn(vec3f(.009,.0075,.011),tau,vec3f(.866,.967,1.105),
-        params.z,vec2f(-.01,-.072),vec2f(.161,.053),
-        (.287-.170*dense)*threadDetail);
-    let flicker=threadDetail*(filters*(.218*run+.291*hair)+resolved*1.193*grain+.206*warp+.152*uneven);
+        params.z*(1.-.862*band),vec2f(-.01,-.072),vec2f(.161,.053),
+        (.287-.170*dense)*threadDetail*(1.-.61*band));
+    let flicker=threadDetail*(filters*(.218*run+.291*hair)+resolved*1.193*grain+.206*warp+.152*uneven)*(1.-.59*band);
     let secondary=.34+1.33*max(0.,flicker);
     let sheen=max(.074,.91+flicker);
     let drive=vec3f(scale)*(.142+.169*contrast)*sheen*(1.-.29*daylight);
     let rim=scale*vec3f(.104,.11,.119)*max(.16,.7+1.21*flicker);
-    let trans=fibreVeil(n,axis,v,light,stitch,1.+.12*bend,.028*warp+.009*uneven,yarn,
+    let trans=fibreVeil(normal,axis,v,light,stitch,1.+.12*bend,.028*warp+.009*uneven,yarn,
         lit*mix(vec3f(1.006,.997,1.01),vec3f(.855,.921,1.02),dense),
         vec3f(2.36*L),drive,secondary,normalize(vec3f(.8,.34,.15)),rim,0.,vec2f(0.),dx,dy);
     // Sparse filament tips in fabric space. The footprint tracks distance and foreshortening.
@@ -165,9 +174,9 @@ fn applyNylon(uv:vec2f, p:vec3f, n:vec3f, v:vec3f, lit:vec3f, light:vec3f, param
     let dd=fract(stitch*.497)-offset;
     let radius=clamp(.11+.245*perPixel,.11,.32);
     let spot=exp2(-2.69*dot(dd,dd)/(radius*radius))*smoothstep(.82,.989,rand2(cell-6.94));
-    let spark=spot*(1.-smoothstep(.38,1.13,perPixel))*threadDetail*saturate(2.5*nv);
+    let spark=spot*(1.-smoothstep(.38,1.13,perPixel))*threadDetail*(1.-.87*band)*saturate(2.5*nv);
     let absorb=threadDetail*(.021*uneven+.017*filters*run+.041*resolved*grain);
-    let diffuseColor=trans.diffuse*(1.+absorb);
+    let diffuseColor=trans.diffuse*(1.+absorb-.135*edgeShadow+.64*lip);
     let spec=trans.specular*(1.+2.47*spark)+.026*params.z*scale*spark;
     return mix(lit,diffuseColor+spec,saturate(params.x));
 }
