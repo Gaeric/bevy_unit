@@ -51,6 +51,7 @@ enum View {
     Front,
     Profile,
     Eyes,
+    Oblique,
     Ear,
     Bust,
     Original,
@@ -70,7 +71,7 @@ struct Args {
     #[arg(long, conflicts_with_all = ["light", "flat"])]
     backlight: bool,
     /// Cumulative forward material stages. Baseline uses the baked PBR maps.
-    #[arg(long, value_enum, default_value = "hair", conflicts_with_all = ["extended", "raytracing"])]
+    #[arg(long, value_enum, default_value = "eyes", conflicts_with_all = ["extended", "raytracing"])]
     stage: portrait::Stage,
     #[arg(short = 'r', long, conflicts_with = "extended")]
     raytracing: bool,
@@ -210,6 +211,7 @@ fn setup_camera(mut commands: Commands, args: Res<Args>, mut images: ResMut<Asse
         View::Front => (Vec3::new(0.0, 18.83, 0.2), 0.0, 9.0, 0.10, 20.5),
         View::Profile => (Vec3::new(0.0, 19.04, 0.0), 71.0, 9.0, -1.20, 18.0),
         View::Eyes => (Vec3::new(0.0, 18.90, 0.65), 0.0, 6.0, 0.0, 7.0),
+        View::Oblique => (Vec3::new(0.12, 18.90, 0.68), 42.0, 6.0, 0.03, 6.5),
         View::Ear => (Vec3::new(0.05, 18.74, 0.10), 66.0, 9.0, -1.15, 11.5),
         View::Bust => (Vec3::new(0.0, 17.77, 0.0), -16.0, 13.0, 0.70, 24.0),
         View::Original => (Vec3::new(0.0, 15.0, 0.0), 0.0, 20.0, 3.0, 45.0),

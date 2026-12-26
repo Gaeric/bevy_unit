@@ -16,6 +16,7 @@ pub enum Stage {
     Baseline,
     Skin,
     Hair,
+    Eyes,
 }
 
 #[derive(Resource)]
@@ -48,6 +49,18 @@ impl MaterialExtension for Fiber {
     }
 }
 
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+struct Cornea {
+    #[uniform(100)]
+    params: Vec4,
+}
+
+impl MaterialExtension for Cornea {
+    fn fragment_shader() -> ShaderRef {
+        "materials/shaders/hs2_cornea.wesl".into()
+    }
+}
+
 pub fn install(app: &mut App, stage: Stage) {
     if stage >= Stage::Skin {
         app.add_plugins(MaterialPlugin::<ExtendedMaterial<StandardMaterial, Skin>>::default());
@@ -64,6 +77,9 @@ pub fn install(app: &mut App, stage: Stage) {
     }
     if stage >= Stage::Hair {
         app.add_plugins(MaterialPlugin::<ExtendedMaterial<StandardMaterial, Fiber>>::default());
+    }
+    if stage >= Stage::Eyes {
+        app.add_plugins(MaterialPlugin::<ExtendedMaterial<StandardMaterial, Cornea>>::default());
     }
 }
 
@@ -112,6 +128,15 @@ pub fn specialize(
         }
         let params = Vec4::new(f32::from(index), 1.0, 1.0, 1.0);
         attach(world, entity, base, Fiber { params });
+    } else if args.stage >= Stage::Eyes && label == "eye" {
+        // Specialize the clearcoat pipeline to evaluate the optical interface
+        // independently of the recessed, matte iris in a single light loop.
+        let base = StandardMaterial {
+            clearcoat: 1.0,
+            ..base
+        };
+        let params = Vec4::new(1.376, 0.105, 0.265, 0.45);
+        attach(world, entity, base, Cornea { params });
     }
 }
 
@@ -213,7 +238,7 @@ mod tests {
 
     #[test]
     fn forward_defaults_and_explicit_fallbacks() {
-        assert_eq!(Args::try_parse_from(["demo"]).unwrap().stage, Stage::Hair);
+        assert_eq!(Args::try_parse_from(["demo"]).unwrap().stage, Stage::Eyes);
         for fallback in ["--raytracing", "--extended"] {
             assert!(Args::try_parse_from(["demo", fallback]).is_ok());
             assert!(Args::try_parse_from(["demo", fallback, "--stage", "skin"]).is_err());
