@@ -235,7 +235,8 @@ pub struct SkinTextureSet {
     pub eyebrow: TextureSlot,
     pub bump: TextureSlot,
     pub bump2: TextureSlot,
-    pub subsurface: TextureSlot,
+    /// Unity-style packed map. Only G is used for diffuse occlusion.
+    pub occlusion: TextureSlot,
 }
 
 /// `Head_`: everything wired in `load_textures()` for `skin_head`.
@@ -264,8 +265,13 @@ pub const HEAD_SKIN: SkinTextureSet = SkinTextureSet {
         "materials/head/cf_m_skin_head_01_BumpMap2_converted.png",
         TextureInterpolation::Linear,
     ),
-    // `SubsurfaceAlbedo` has no local copy; importer.py disconnects the node.
-    subsurface: TextureSlot::missing(Placeholder::TransparentBlack),
+    occlusion: TextureSlot {
+        address: AddressMode::ClampEdge,
+        ..TextureSlot::linear(
+            "materials/head/cf_m_skin_head_01_OcclusionMap.png",
+            TextureInterpolation::Linear,
+        )
+    },
 };
 
 /// `Torso_`: the same shader with the torso texture set.
@@ -288,7 +294,13 @@ pub const BODY_SKIN: SkinTextureSet = SkinTextureSet {
         "materials/body/cf_m_skin_body_00_BumpMap2_converted.png",
         TextureInterpolation::Linear,
     ),
-    subsurface: TextureSlot::missing(Placeholder::TransparentBlack),
+    occlusion: TextureSlot {
+        address: AddressMode::ClampEdge,
+        ..TextureSlot::linear(
+            "materials/body/cf_m_skin_body_00_OcclusionMap.png",
+            TextureInterpolation::Linear,
+        )
+    },
 };
 
 /// `hair_*`: the template only reads alpha and the green channel.
@@ -451,6 +463,16 @@ mod tests {
                         .then_some(ImageSamplerBorderColor::TransparentBlack),
                 );
             }
+        }
+    }
+
+    #[test]
+    fn skin_occlusion_is_linear_and_does_not_wrap_at_uv_edges() {
+        for skin in [HEAD_SKIN, BODY_SKIN] {
+            assert!(!skin.occlusion.is_srgb);
+            assert_eq!(skin.occlusion.address, AddressMode::ClampEdge);
+            assert_eq!(skin.occlusion.interpolation, TextureInterpolation::Linear);
+            assert_eq!(skin.occlusion.placeholder, Placeholder::White);
         }
     }
 

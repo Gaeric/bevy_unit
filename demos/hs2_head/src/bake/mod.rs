@@ -21,6 +21,7 @@ use std::{borrow::Cow, marker::PhantomData, sync::Arc};
 
 use bevy::{
     ecs::system::StaticSystemParam,
+    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     platform::collections::HashMap,
     prelude::*,
     render::{
@@ -81,6 +82,7 @@ pub trait BakeRecipe: AsBindGroup + Send + Sync + Clone + Default + 'static {
     type Output: Asset;
 
     const LABEL: &'static str;
+    const REPEAT: bool = false;
 
     fn shader() -> ShaderRef;
     fn entry_point() -> &'static str;
@@ -106,6 +108,14 @@ pub trait BakeRecipe: AsBindGroup + Send + Sync + Clone + Default + 'static {
             .iter()
             .map(|spec| {
                 let mut image = Image::new_target_texture(size.x, size.y, spec.format, None);
+                // Match the interactive and offscreen samplers. Some hair cards
+                // cross several UV tiles, while the face uses a single atlas.
+                let mut sampler = ImageSamplerDescriptor::linear();
+                if Self::REPEAT {
+                    sampler.address_mode_u = ImageAddressMode::Repeat;
+                    sampler.address_mode_v = ImageAddressMode::Repeat;
+                }
+                image.sampler = ImageSampler::Descriptor(sampler);
                 image.texture_descriptor.usage |= TextureUsages::STORAGE_BINDING;
                 image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
                 fill_neutral(&mut image, spec.channel);

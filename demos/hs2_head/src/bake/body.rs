@@ -13,7 +13,8 @@ use bevy::{
 
 use crate::bake::{
     BakeChannel, BakeOutputSpec, BakeRecipe, BakedMaterial, MaterialBaker, RecipeMat,
-    head::SkinBakeUniform, textures,
+    head::{SkinBakeUniform, skin_material},
+    textures,
 };
 
 const SIZE: UVec2 = UVec2::new(4096, 4096);
@@ -77,6 +78,10 @@ pub struct BodyBake {
 
     #[storage_texture(15, image_format = Rgba8Unorm, access = WriteOnly)]
     out_metallic_roughness: Handle<Image>,
+
+    #[texture(16, visibility(compute))]
+    #[sampler(17, visibility(compute))]
+    occlusion_texture: Handle<Image>,
 }
 
 impl BakeRecipe for BodyBake {
@@ -115,16 +120,7 @@ impl BakeRecipe for BodyBake {
     }
 
     fn new(inputs: &[Handle<Image>], outputs: &[Handle<Image>], params: &Self::Params) -> Self {
-        let [
-            main,
-            detail,
-            detail_gloss,
-            eyebrow,
-            bump,
-            bump2,
-            _subsurface,
-        ] = inputs
-        else {
+        let [main, detail, detail_gloss, eyebrow, bump, bump2, occlusion] = inputs else {
             panic!("BodyBake requires 7 inputs");
         };
         let [base_color, normal, metallic_roughness] = outputs else {
@@ -138,6 +134,7 @@ impl BakeRecipe for BodyBake {
             eyebrow_texture: eyebrow.clone(),
             bump_texture: bump.clone(),
             bump2_texture: bump2.clone(),
+            occlusion_texture: occlusion.clone(),
             params: params.clone(),
             out_base_color: base_color.clone(),
             out_normal: normal.clone(),
@@ -146,15 +143,11 @@ impl BakeRecipe for BodyBake {
     }
 
     fn material(&self, _asset_server: &AssetServer) -> Self::Output {
-        StandardMaterial {
-            base_color: Color::WHITE,
-            base_color_texture: Some(self.out_base_color.clone()),
-            normal_map_texture: Some(self.out_normal.clone()),
-            metallic_roughness_texture: Some(self.out_metallic_roughness.clone()),
-            perceptual_roughness: 1.0,
-            metallic: 1.0,
-            ..default()
-        }
+        skin_material(
+            &self.out_base_color,
+            &self.out_normal,
+            &self.out_metallic_roughness,
+        )
     }
 }
 
@@ -172,7 +165,7 @@ impl MaterialBaker for BodyBake {
             set.eyebrow.load(asset_server, images),
             set.bump.load(asset_server, images),
             set.bump2.load(asset_server, images),
-            set.subsurface.load(asset_server, images),
+            set.occlusion.load(asset_server, images),
         ];
 
         Self::bake(inputs, TORSO_PARAMS, images, materials, asset_server)

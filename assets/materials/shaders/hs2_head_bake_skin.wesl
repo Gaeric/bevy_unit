@@ -1,6 +1,6 @@
 // Bakes the HS2 skin node graph into the three textures a plain
 // `StandardMaterial` consumes: base color, tangent-space normal and
-// metallic-roughness.
+// packed occlusion-roughness-metallic (ORM).
 //
 // Source graph (Blender):
 //   Head texture shader / Torso Texture Shader -> Skin shader -> Principled BSDF
@@ -26,7 +26,7 @@
 struct SkinBakeParams {
   // xy = scale, zw = offset applied to the mesh UV before sampling.
   uv_transform: vec4<f32>,
-  // xy = repeat count of the detail gloss map (Blender: (24, 12) * scale).
+  // xy = detail repeat count, z = cheek tint strength on the HS2 head atlas.
   detail_uv: vec4<f32>,
   // x = rotation in degrees, y = scale, z = arch strength,
   // w = trailing offset applied after the eyebrow transform (Blender: 2.0).
@@ -38,7 +38,7 @@ struct SkinBakeParams {
   // x = textured gloss, y = detail gloss delta, z = base gloss,
   // w = clear coat input.
   gloss: vec4<f32>,
-  // x = bump scale, y = bump scale 2, z = normal strength, w = unused.
+  // x = bump scale, y = bump scale 2, z = normal strength, w = fine relief.
   bump: vec4<f32>,
   // Per-channel recentering of the normal maps, estimated from their medians
   // in `importer.py::estimate_bump_gamma` (R ~= 1.0, G ~= 1.59..1.62).
@@ -72,6 +72,8 @@ const FLAG_SUBSURFACE: u32 = 8u;
 @group(0) @binding(13) var out_base_color: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(14) var out_normal: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(15) var out_metallic_roughness: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(16) var occlusion_texture: texture_2d<f32>;
+@group(0) @binding(17) var occlusion_sampler: sampler;
 
 fn sample_level(tex: texture_2d<f32>, smp: sampler, uv: vec2<f32>) -> vec4<f32> {
   return textureSampleLevel(tex, smp, uv, 0.0);
@@ -96,6 +98,14 @@ fn sample_cubic_extend(tex: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
   let size = vec2<i32>(textureDimensions(tex, 0));
   let p = uv * vec2<f32>(size) - vec2<f32>(0.5);
   let base = vec2<i32>(floor(p));
+  // Most of the face is outside both axes of the eyebrow sheet. All 16
+  // EXTEND taps then collapse to one corner, even for a nonblack border.
+  let last = size - vec2<i32>(1);
+  let lo = clamp(base - vec2<i32>(1), vec2<i32>(0), last);
+  let hi = clamp(base + vec2<i32>(2), vec2<i32>(0), last);
+  if (all(lo == hi)) {
+    return textureLoad(tex, lo, 0);
+  }
   let fraction = fract(p);
   let wx = cubic_bspline_weights(fraction.x);
   let wy = cubic_bspline_weights(fraction.y);
@@ -104,7 +114,7 @@ fn sample_cubic_extend(tex: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
     var row = vec4<f32>(0.0);
     for (var x = 0u; x < 4u; x += 1u) {
       let tap = base + vec2<i32>(i32(x) - 1, i32(y) - 1);
-      let pixel = clamp(tap, vec2<i32>(0), size - vec2<i32>(1));
+      let pixel = clamp(tap, vec2<i32>(0), last);
       row += wx[x] * textureLoad(tex, pixel, 0);
     }
     result += wy[y] * row;
@@ -139,58 +149,14 @@ const SKIN_BRIGHTNESS: array<f32, 65> = array<f32, 65>(
 fn skin_brightness(value: f32) -> f32 {
   let t = clamp(value, 0.0, 1.0) * 64.0;
   let i = u32(min(floor(t), 63.0));
-  return mix(SKIN_BRIGHTNESS[i], SKIN_BRIGHTNESS[i + 1u], t - floor(t));
+  return mix(SKIN_BRIGHTNESS[i], SKIN_BRIGHTNESS[i + 1u], t - f32(i));
 }
 
-fn rgb_to_hsv(rgb: vec3<f32>) -> vec3<f32> {
-  let hi = max(rgb.r, max(rgb.g, rgb.b));
-  let lo = min(rgb.r, min(rgb.g, rgb.b));
-  let delta = hi - lo;
-
-  var hue = 0.0;
-  if (delta > 0.0) {
-    if (hi == rgb.r) {
-      hue = ((rgb.g - rgb.b) / delta + 6.0) % 6.0;
-    } else if (hi == rgb.g) {
-      hue = (rgb.b - rgb.r) / delta + 2.0;
-    } else {
-      hue = (rgb.r - rgb.g) / delta + 4.0;
-    }
-    hue = hue / 6.0;
-  }
-
-  let saturation = select(0.0, delta / hi, hi > 0.0);
-  return vec3<f32>(hue, saturation, hi);
-}
-
-fn hsv_to_rgb(hsv: vec3<f32>) -> vec3<f32> {
-  let h = hsv.x * 6.0;
-  let sector = i32(floor(h)) % 6;
-  let f = h - floor(h);
-  let p = hsv.z * (1.0 - hsv.y);
-  let q = hsv.z * (1.0 - hsv.y * f);
-  let t = hsv.z * (1.0 - hsv.y * (1.0 - f));
-
-  switch sector {
-    case 0: {
-      return vec3<f32>(hsv.z, t, p);
-    }
-    case 1: {
-      return vec3<f32>(q, hsv.z, p);
-    }
-    case 2: {
-      return vec3<f32>(p, hsv.z, t);
-    }
-    case 3: {
-      return vec3<f32>(p, q, hsv.z);
-    }
-    case 4: {
-      return vec3<f32>(t, p, hsv.z);
-    }
-    default: {
-      return vec3<f32>(hsv.z, p, q);
-    }
-  }
+// Only HSV value changes. Scaling all three channels preserves hue and
+// saturation exactly, without computing hue sectors or dividing grey by zero.
+fn correct_skin_value(rgb: vec3<f32>) -> vec3<f32> {
+  let value = max(rgb.r, max(rgb.g, rgb.b));
+  return rgb * (skin_brightness(value) / max(value, 1e-8));
 }
 
 // NodeGroup.008 -> NodeGroup.006 in the prefab:
@@ -235,6 +201,36 @@ fn decode_normal(texel: vec4<f32>, gamma: vec2<f32>, scale: f32) -> vec2<f32> {
   return (recentered - 0.5) * 2.0 * scale;
 }
 
+// The tiled 256² gloss map covers 6144 x 3072 source texels. Sampling only
+// the pixel centre aliases pores into isolated glints before rendering even
+// begins. Integrate the nonlinear gloss response over one bake texel (3x2
+// taps on the face, 2x1 on the torso). Average GGX alpha² = perceptual r⁴
+// as a roughness filtering approximation, rather than averaging gloss first.
+fn filtered_surface(uv: vec2<f32>, size: vec2<u32>, strength: f32) -> vec3<f32> {
+  let span = params.detail_uv.xy * params.uv_transform.xy / vec2<f32>(size);
+  let footprint = abs(span) * vec2<f32>(textureDimensions(detail_gloss_texture, 0));
+  let taps = vec2<u32>(clamp(ceil(footprint), vec2<f32>(1.0), vec2<f32>(3.0)));
+  let step_uv = span / vec2<f32>(taps);
+  let start = uv * params.detail_uv.xy - 0.5 * (span - step_uv);
+  var alpha2 = 0.0;
+  var gradient = vec2<f32>(0.0);
+  for (var y = 0u; y < taps.y; y += 1u) {
+    for (var x = 0u; x < taps.x; x += 1u) {
+      let p = start + vec2<f32>(f32(x), f32(y)) * step_uv;
+      let detail = sample_level(detail_gloss_texture, detail_gloss_sampler, p).a;
+      // Treat deviations within the footprint as a shallow relief proxy.
+      // Opposite sides cancel on flat patches, including one-tap axes.
+      let side = sign(2.0 * vec2<f32>(f32(x), f32(y)) + 1.0 - vec2<f32>(taps));
+      gradient += side * detail;
+      let gloss = clamp(params.gloss.z + strength * 2.0 * (detail - params.gloss.y), 0.0, 1.0);
+      let r = 0.5 - 0.3 * gloss;
+      alpha2 += r * r * r * r;
+    }
+  }
+  let count = f32(taps.x * taps.y);
+  return vec3<f32>(sqrt(sqrt(alpha2 / count)), gradient / count);
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn bake(@builtin(global_invocation_id) invocation_id: vec3<u32>) {
   let size = vec2<u32>(textureDimensions(out_base_color));
@@ -253,12 +249,17 @@ fn bake(@builtin(global_invocation_id) invocation_id: vec3<u32>) {
     color = vec4<f32>(mix(color.rgb, params.subsurface.rgb, params.subsurface.a), color.a);
   }
 
-  // Skin effect ("Brightness correct" on, alternate skin off): HSV round trip
-  // with the value channel pushed through the artist curve. This is what turns
-  // the near-white MainTex into the skin tone, so skipping it makes the whole
-  // character much darker.
-  let hsv = rgb_to_hsv(color.rgb);
-  color = vec4<f32>(hsv_to_rgb(vec3<f32>(hsv.x, hsv.y, skin_brightness(hsv.z))), color.a);
+  // Skin effect ("Brightness correct" on, alternate skin off).
+  color = vec4<f32>(correct_skin_value(color.rgb), color.a);
+  if (params.detail_uv.z > 0.0) {
+    // UV0 landmarks on the original HS2 head. Fade before the nose,
+    // lower eyelid and ear islands. No view-dependent light in the tint.
+    let cheek = (vec2<f32>(abs(uv.x - 0.5), uv.y) - vec2<f32>(0.115, 0.555))
+              / vec2<f32>(0.082, 0.059);
+    let weight = (1.0 - smoothstep(0.0, 1.0, dot(cheek, cheek))) * params.detail_uv.z;
+    let tint = vec3<f32>(1.0) + weight * vec3<f32>(0.085, -0.16, -0.075);
+    color = vec4<f32>(color.rgb * tint, color.a);
+  }
 
   var eyebrow_amount = 0.0;
   if ((params.flags.x & FLAG_EYEBROW) != 0u) {
@@ -271,29 +272,19 @@ fn bake(@builtin(global_invocation_id) invocation_id: vec3<u32>) {
   }
 
   // --- gloss / roughness ------------------------------------------------
-  let detail_gloss = sample_level(
-    detail_gloss_texture,
-    detail_gloss_sampler,
-    suv * params.detail_uv.xy,
-  );
-
   var textured_gloss = params.gloss.x;
   if ((params.flags.x & FLAG_EYEBROW) != 0u) {
     // Head texture shader: textured gloss = (1 - eyebrow.B) * input.
     textured_gloss *= 1.0 - eyebrow_amount;
   }
 
-  // Gloss group with "alternate skin" disabled:
-  //   gloss = base + textured * 2 * (detail_gloss.a - delta)
-  let gloss = clamp(params.gloss.z + textured_gloss * 2.0 * (detail_gloss.a - params.gloss.y), 0.0, 1.0);
-
   var clear_coat = params.gloss.w;
   if ((params.flags.x & FLAG_COAT_FROM_DETAIL) != 0u) {
     clear_coat += sample_level(detail_texture, detail_sampler, suv).b;
   }
 
-  // Skin shader: roughness = (0.5 - 0.3 * gloss) * (1 - clear coat).
-  let roughness = clamp((0.5 - 0.3 * gloss) * (1.0 - clear_coat), 0.04, 1.0);
+  let surface = filtered_surface(suv, size, textured_gloss);
+  let roughness = clamp(surface.x * (1.0 - clear_coat), 0.04, 1.0);
 
   // --- normal -----------------------------------------------------------
   let normal_a = decode_normal(
@@ -307,12 +298,16 @@ fn bake(@builtin(global_invocation_id) invocation_id: vec3<u32>) {
     params.bump.y,
   );
 
-  var normal = normalize(vec3<f32>(normal_a + normal_b, 1.0));
+  let relief = params.bump.w * (1.0 - eyebrow_amount) * saturate(1.0 - 2.0 * clear_coat);
+  var normal = normalize(vec3<f32>(normal_a + normal_b - relief * surface.yz, 1.0));
   normal = normalize(vec3<f32>(normal.xy * params.bump.z, normal.z));
 
   // --- store ------------------------------------------------------------
   let pixel = vec2<i32>(invocation_id.xy);
   textureStore(out_base_color, pixel, vec4<f32>(color.rgb, 1.0));
   textureStore(out_normal, pixel, vec4<f32>(normal * 0.5 + 0.5, 1.0));
-  textureStore(out_metallic_roughness, pixel, vec4<f32>(1.0, roughness, 0.0, 1.0));
+  // Unity's packed occlusion uses green. Leave albedo and direct light intact:
+  // Bevy samples the ORM red channel separately for indirect diffuse lighting.
+  let occlusion = sample_level(occlusion_texture, occlusion_sampler, suv).g;
+  textureStore(out_metallic_roughness, pixel, vec4<f32>(occlusion, roughness, 0.0, 1.0));
 }

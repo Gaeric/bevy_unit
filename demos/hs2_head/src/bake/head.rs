@@ -1,8 +1,8 @@
 //! Bake recipe for the `Head_` skin material.
 //!
 //! Evaluates `hs2_head_bake_skin.wesl` in texture space and produces the three
-//! maps a `StandardMaterial` needs. The numeric parameters are read from the
-//! prefab `.blend` (`Head` material -> `Shader` group instance), not guessed.
+//! maps a `StandardMaterial` needs. The default settings are based on the
+//! prefab `.blend` (`Head` material -> `Shader` group instance).
 
 use bevy::{
     prelude::*,
@@ -26,7 +26,7 @@ const SKIN_BAKE_SHADER_ASSET_PATH: &str = "materials/shaders/hs2_head_bake_skin.
 pub struct SkinBakeUniform {
     /// xy = scale, zw = offset applied to the mesh UV.
     pub uv_transform: Vec4,
-    /// xy = detail gloss map repeat count.
+    /// xy = detail gloss repeat count, z = HS2 cheek tint strength.
     pub detail_uv: Vec4,
     /// x = degrees, y = scale, z = arch, w = trailing eyebrow offset.
     pub eyebrow: Vec4,
@@ -36,7 +36,7 @@ pub struct SkinBakeUniform {
     pub eyebrow_color: Vec4,
     /// x = textured gloss, y = delta, z = base gloss, w = clear coat.
     pub gloss: Vec4,
-    /// x = bump scale, y = bump scale 2, z = normal strength.
+    /// x = bump scale, y = bump scale 2, z = normal strength, w = fine relief.
     pub bump: Vec4,
     /// xy = gamma of bump 1, zw = gamma of bump 2.
     pub bump_gamma: Vec4,
@@ -54,19 +54,19 @@ const FLAG_COAT_FROM_DETAIL: u32 = 4;
 /// `Head_` parameters from the prefab material.
 ///
 /// * eyebrow: rotation 9 deg, scale 4, offset (0, 0), arch 0
-/// * eyebrow color: the `RGB` node default `(0.0657, 0.3280, 0.0)`
+/// * eyebrow color: warm brown for this character's light hair
 /// * textured gloss 1.0, delta 0.75, base gloss 0 (object attribute),
 ///   clear coat 0
 /// * bump gamma: R 1.0 / G 1.592, estimated from the normal map medians
 /// * detail gloss tiling: (24, 12)
 pub const HEAD_PARAMS: SkinBakeUniform = SkinBakeUniform {
     uv_transform: Vec4::new(1.0, 1.0, 0.0, 0.0),
-    detail_uv: Vec4::new(24.0, 12.0, 0.0, 0.0),
+    detail_uv: Vec4::new(24.0, 12.0, 0.82, 0.0),
     eyebrow: Vec4::new(9.0, 4.0, 0.0, 2.0),
     eyebrow_offset: Vec4::new(0.0, 0.0, 0.0, 0.0),
-    eyebrow_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
+    eyebrow_color: Vec4::new(0.115, 0.075, 0.057, 1.0),
     gloss: Vec4::new(1.0, 0.75, 0.0, 0.0),
-    bump: Vec4::new(1.0, 1.0, 1.0, 0.0),
+    bump: Vec4::new(1.0, 1.0, 1.0, 0.36),
     bump_gamma: Vec4::new(1.0, 1.592, 1.0, 1.592),
     subsurface: Vec4::new(0.0, 0.0, 0.0, 0.0),
     flags: UVec4::new(
@@ -114,6 +114,30 @@ pub struct HeadBake {
 
     #[storage_texture(15, image_format = Rgba8Unorm, access = WriteOnly)]
     out_metallic_roughness: Handle<Image>,
+
+    #[texture(16, visibility(compute))]
+    #[sampler(17, visibility(compute))]
+    occlusion_texture: Handle<Image>,
+}
+
+/// Keep the surface response identical on both sides of the neck seam.
+pub(super) fn skin_material(
+    base_color: &Handle<Image>,
+    normal: &Handle<Image>,
+    orm: &Handle<Image>,
+) -> StandardMaterial {
+    StandardMaterial {
+        base_color_texture: Some(base_color.clone()),
+        normal_map_texture: Some(normal.clone()),
+        occlusion_texture: Some(orm.clone()),
+        metallic_roughness_texture: Some(orm.clone()),
+        // The baked G and B channels already hold final values (B = 0).
+        perceptual_roughness: 1.0,
+        metallic: 1.0,
+        // Skin interface IOR ~1.4 gives F0 ~2.8%. Bevy uses F0 = 0.16 * r².
+        reflectance: 0.417,
+        ..default()
+    }
 }
 
 impl BakeRecipe for HeadBake {
@@ -152,16 +176,7 @@ impl BakeRecipe for HeadBake {
     }
 
     fn new(inputs: &[Handle<Image>], outputs: &[Handle<Image>], params: &Self::Params) -> Self {
-        let [
-            main,
-            detail,
-            detail_gloss,
-            eyebrow,
-            bump,
-            bump2,
-            _subsurface,
-        ] = inputs
-        else {
+        let [main, detail, detail_gloss, eyebrow, bump, bump2, occlusion] = inputs else {
             panic!("HeadBake requires 7 inputs");
         };
         let [base_color, normal, metallic_roughness] = outputs else {
@@ -186,6 +201,7 @@ impl BakeRecipe for HeadBake {
             eyebrow_texture: eyebrow.clone(),
             bump_texture: bump.clone(),
             bump2_texture: bump2.clone(),
+            occlusion_texture: occlusion.clone(),
             params,
             out_base_color: base_color.clone(),
             out_normal: normal.clone(),
@@ -194,17 +210,11 @@ impl BakeRecipe for HeadBake {
     }
 
     fn material(&self, _asset_server: &AssetServer) -> Self::Output {
-        StandardMaterial {
-            base_color: Color::WHITE,
-            base_color_texture: Some(self.out_base_color.clone()),
-            normal_map_texture: Some(self.out_normal.clone()),
-            metallic_roughness_texture: Some(self.out_metallic_roughness.clone()),
-            // The roughness/metallic maps carry the final values, so the
-            // material scalars must not scale them again.
-            perceptual_roughness: 1.0,
-            metallic: 1.0,
-            ..default()
-        }
+        skin_material(
+            &self.out_base_color,
+            &self.out_normal,
+            &self.out_metallic_roughness,
+        )
     }
 }
 
@@ -222,9 +232,7 @@ impl MaterialBaker for HeadBake {
             set.eyebrow.load(asset_server, images),
             set.bump.load(asset_server, images),
             set.bump2.load(asset_server, images),
-            // Unused by the shader (subsurface is disabled while the albedo
-            // map is missing) but the bind group needs a texture.
-            set.subsurface.load(asset_server, images),
+            set.occlusion.load(asset_server, images),
         ];
 
         Self::bake(inputs, HEAD_PARAMS, images, materials, asset_server)
