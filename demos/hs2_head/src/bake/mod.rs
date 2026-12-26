@@ -197,6 +197,10 @@ pub trait MaterialBaker: BakeRecipe<Output = StandardMaterial> + Sized {
 /// Applier bridging one baked recipe into the shared registry.
 struct BakeApplier<R>(PhantomData<R>);
 
+/// Removed only after the render world has dispatched this part's latest bake.
+#[derive(Component)]
+pub(crate) struct InitialBake;
+
 impl<R> MaterialApplier for BakeApplier<R>
 where
     R: MaterialBaker,
@@ -209,16 +213,16 @@ where
             R::bake_from_material(base, &asset_server, &mut images, &mut materials)
         });
 
-        // Queue the bake: render world dispatches compute on the next frames
-        // and fills the output texture. No callback needed - the material
-        // handle already points at the pre-allocated output image.
-        // let mut pending = world.resource_mut::<PendingBakeRequests<R>>();
-        // pending.items.insert(entity, recipe_mat);
-
         if let Ok(mut e) = world.get_entity_mut(entity) {
-            info!("insert {} baked mat handle", R::LABEL);
-            // `StandardMaterial` -> same component type, just overwrite.
-            e.insert((MeshMaterial3d(baked.material), recipe_mat));
+            e.insert((
+                MeshMaterial3d(baked.material),
+                recipe_mat.clone(),
+                InitialBake,
+            ));
+            world
+                .resource_mut::<PendingBakeRequests<R>>()
+                .items
+                .insert(entity, recipe_mat);
         }
     }
 }
@@ -440,6 +444,10 @@ fn on_bake_done<R: BakeRecipe>(
         }
 
         request.items.remove(&event.instance.entity);
+        commands
+            .entity(event.instance.entity)
+            .try_remove::<InitialBake>();
+        info!("{} bake complete (v{})", R::LABEL, event.instance.version);
     }
 }
 
@@ -552,8 +560,6 @@ fn prepare_bind_group<R: BakeRecipe>(
             continue;
         }
 
-        info!("{} prepare bindgroup", R::LABEL);
-
         let recipe = R::new(&instance.inputs, &instance.outputs, &instance.params);
 
         if let Ok(prepared) = recipe.as_bind_group(
@@ -595,8 +601,9 @@ fn compute<R: BakeRecipe>(
         return;
     };
 
-    info!("{} bake dispatch", R::LABEL);
-
+    if bind_groups.bind_groups.is_empty() {
+        return;
+    }
     let mut pass = render_context
         .command_encoder()
         .begin_compute_pass(&ComputePassDescriptor {
