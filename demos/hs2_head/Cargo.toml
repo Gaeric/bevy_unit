@@ -17,9 +17,9 @@ bevy = { version = "0.20.1", features = [
         "dds",
         "bevy_solari",
         "pbr_anisotropy_texture",
+        "experimental_pbr_pcss",
 ] }
 clap = { version = "4.0", features = ["derive"] }
-crossbeam-channel = "0.5.0"
 
 [features]
 default = ["dev"]

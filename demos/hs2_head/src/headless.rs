@@ -1,446 +1,237 @@
-// To communicate between the main world and the render world we need a channel.
-// Since the main world and render world run in parallel, there will always be a frame of latency
-// between the data sent from the render world and the data received in the main world
-//
-// frame n => render world sends data through the channel at the end of the frame
-// framee n + 1 => main world receives the data
-// Receiver and Sender are kept in resources because there is single camera and single target
-// That's why there is single images role, if you want to differentiate images
-// from different cameras, you should keep Receiver in ImageCopier and Sender in ImageToSave
-// or send some id with data.
-
-use std::{
-    ops::{Deref, DerefMut},
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+//! Capture one complete frame. Never read back the neutral textures during startup.
 
 use bevy::{
     app::ScheduleRunnerPlugin,
     camera::RenderTarget,
-    image::TextureFormatPixelInfo,
     prelude::*,
     render::{
-        Extract, Render, RenderApp, RenderSystems,
-        render_asset::RenderAssets,
-        render_resource::{
-            Buffer, BufferDescriptor, BufferUsages, CommandEncoderDescriptor, Extent3d, MapMode,
-            PollType, TexelCopyBufferInfo, TexelCopyBufferLayout, TextureFormat, TextureUsages,
-        },
-        renderer::{RenderContext, RenderDevice, RenderQueue},
-        texture::GpuImage,
+        ExtractSchedule, MainWorld, RenderApp,
+        camera::TemporalJitter,
+        render_resource::{CachedPipelineState, PipelineCache, TextureFormat},
+        view::screenshot::{Screenshot, ScreenshotCaptured},
     },
     window::ExitCondition,
     winit::WinitPlugin,
+    world_serialization::WorldInstanceReady,
 };
-use crossbeam_channel::{Receiver, Sender};
+use std::{path::PathBuf, time::Duration};
 
-/// This will receive asynchronously any data sent from the render world
-#[derive(Resource, Deref)]
-struct MainWorldreceiver(Receiver<Vec<u8>>);
-
-/// The will send asynchronously any data to the main world
-#[derive(Resource, Deref)]
-struct RenderWorldSender(Sender<Vec<u8>>);
-
-/// Capture image state
-#[derive(Debug, Default)]
-enum SceneState {
-    #[default]
-    // State before any rendering
-    BuildScene,
-    // Rendering state, store the number of frames remaining before saving the image
-    Render(u32),
-}
-
-/// Capture image settings and state
-#[derive(Debug, Default, Resource)]
-struct SceneController {
-    state: SceneState,
-    name: String,
-    width: u32,
-    height: u32,
-    single_image: bool,
-}
-
-impl SceneController {
-    pub fn new(width: u32, height: u32, single_image: bool) -> SceneController {
-        SceneController {
-            state: SceneState::BuildScene,
-            name: String::from(""),
-            width,
-            height,
-            single_image,
-        }
-    }
-}
-
-/// Used by `ImageCopyDriver` for copying from render target to buffer
-#[derive(Clone, Component)]
-struct ImageCopier {
-    buffer: Buffer,
-    enabled: Arc<AtomicBool>,
-    src_image: Handle<Image>,
-}
-
-/// `ImageCopier` aggregator in `RenderWorld`
-#[derive(Clone, Default, Resource, Deref, DerefMut)]
-struct ImageCopiers(pub Vec<ImageCopier>);
-
-impl ImageCopier {
-    pub fn new(
-        src_image: Handle<Image>,
-        size: Extent3d,
-        render_device: &Res<RenderDevice>,
-    ) -> ImageCopier {
-        let padded_bytes_per_row =
-            RenderDevice::align_copy_bytes_per_row((size.width) as usize) * 4;
-        let cpu_buffer = render_device.create_buffer(&BufferDescriptor {
-            label: None,
-            size: padded_bytes_per_row as u64 * size.height as u64,
-            usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        ImageCopier {
-            buffer: cpu_buffer,
-            enabled: Arc::new(AtomicBool::new(true)),
-            src_image,
-        }
-    }
-
-    pub fn enabled(&self) -> bool {
-        self.enabled.load(Ordering::Relaxed)
-    }
-}
-
-#[derive(Component, Deref, DerefMut)]
-struct ImageToSave(Handle<Image>);
-
-fn setup_render_target(
-    commands: &mut Commands,
-    images: &mut ResMut<Assets<Image>>,
-    render_device: &Res<RenderDevice>,
-    scene_controller: &mut ResMut<SceneController>,
-    pre_roll_frames: u32,
-    scene_name: String,
-) -> RenderTarget {
-    let size = Extent3d {
-        width: scene_controller.width,
-        height: scene_controller.height,
-        ..default()
-    };
-
-    // This is the texture that will be rendered to.
-    let mut render_target_image =
-        Image::new_target_texture(size.width, size.height, TextureFormat::Rgba8UnormSrgb, None);
-    render_target_image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
-    let render_target_image_handle = images.add(render_target_image);
-
-    let cpu_image =
-        Image::new_target_texture(size.width, size.height, TextureFormat::Rgba8UnormSrgb, None);
-    let cpu_image_handle = images.add(cpu_image);
-
-    commands.spawn(ImageCopier::new(
-        render_target_image_handle.clone(),
-        size,
-        render_device,
-    ));
-
-    commands.spawn(ImageToSave(cpu_image_handle));
-
-    scene_controller.state = SceneState::Render(pre_roll_frames);
-    scene_controller.name = scene_name;
-    RenderTarget::Image(render_target_image_handle.into())
-}
-
-fn added_render_target(
-    camera: On<Add<Camera3d>>,
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    render_device: Res<RenderDevice>,
-    mut scene_controller: ResMut<SceneController>,
-) {
-    let render_target = setup_render_target(
-        &mut commands,
-        &mut images,
-        &render_device,
-        &mut scene_controller,
-        40,
-        "main_scene".into(),
-    );
-
-    commands.entity(camera.entity).insert(render_target);
-}
-
-fn image_copy_driver(
-    render_context: RenderContext,
-    image_copiers: Res<ImageCopiers>,
-    render_queue: Res<RenderQueue>,
-    gpu_images: Res<RenderAssets<GpuImage>>,
-) {
-    for image_copier in image_copiers.iter() {
-        if !image_copier.enabled() {
-            continue;
-        }
-
-        let src_image = gpu_images.get(&image_copier.src_image).unwrap();
-
-        let mut encoder = render_context
-            .render_device()
-            .create_command_encoder(&CommandEncoderDescriptor::default());
-
-        let block_dimensions = src_image.texture_descriptor.format.block_dimensions();
-        let block_size = src_image
-            .texture_descriptor
-            .format
-            .block_copy_size(None)
-            .unwrap();
-
-        // Calculating correct size of image row because
-        // copy_texture_to_buffer can copy image only by rows aligned wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
-        // That's why image in buffer can be little bit wider
-        // This should be taken into account at copy from buffer stage
-        let padded_bytes_per_row = RenderDevice::align_copy_bytes_per_row(
-            (src_image.texture_descriptor.size.width as usize / block_dimensions.0 as usize)
-                * block_size as usize,
-        );
-
-        encoder.copy_texture_to_buffer(
-            src_image.texture.as_image_copy(),
-            TexelCopyBufferInfo {
-                buffer: &image_copier.buffer,
-                layout: TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(
-                        std::num::NonZero::<u32>::new(padded_bytes_per_row as u32)
-                            .unwrap()
-                            .into(),
-                    ),
-                    rows_per_image: None,
-                },
-            },
-            src_image.texture_descriptor.size,
-        );
-        render_queue.submit(std::iter::once(encoder.finish()));
-    }
-}
-
-/// Extracting `ImageCopier`s into render world, because `ImageCopyDriver` accesses them
-fn image_copy_extract(mut commands: Commands, image_copiers: Extract<Query<&ImageCopier>>) {
-    commands.insert_resource(ImageCopiers(
-        image_copiers.iter().cloned().collect::<Vec<ImageCopier>>(),
-    ));
-}
-
-/// runs in render world after Render stage to send image from buffer via channel (receiver is in main world)
-fn receive_image_from_buffer(
-    image_copiers: Res<ImageCopiers>,
-    render_device: Res<RenderDevice>,
-    sender: Res<RenderWorldSender>,
-) {
-    for image_copier in image_copiers.0.iter() {
-        if !image_copier.enabled() {
-            continue;
-        }
-
-        // Finally time to get our data back from the gpu.
-        // First we get a buffer slice which represents a chunk of the buffer (which we
-        // can't access yet).
-        // We want the whole thing so use unbounded range.
-        let buffer_slice = image_copier.buffer.slice(..);
-
-        // Now things get complicated. WebGPU, for safety reasons, only allows either the GPU
-        // or CPU to access a buffer's contents at a time. We need to "map" the buffer which means
-        // flipping ownership of the buffer over to the CPU and making access legal. We do this
-        // with `BufferSlice::map_async`.
-        //
-        // The problem is that map_async is not an async function so we can't await it. What
-        // we need to do instead is pass in a closure that will be executed when the slice is
-        // either mapped or the mapping has failed.
-        //
-        // The problem with this is that we don't have a reliable way to wait in the main
-        // code for the buffer to be mapped and even worse, calling get_mapped_range or
-        // get_mapped_range_mut prematurely will cause a panic, not return an error.
-        //
-        // Using channels solves this as awaiting the receiving of a message from
-        // the passed closure will force the outside code to wait. It also doesn't hurt
-        // if the closure finishes before the outside code catches up as the message is
-        // buffered and receiving will just pick that up.
-        //
-        // It may also be worth noting that although on native, the usage of asynchronous
-        // channels is wholly unnecessary, for the sake of portability to Wasm
-        // we'll use async channels that work on both native and Wasm.
-
-        let (s, r) = crossbeam_channel::bounded(1);
-
-        // Maps the buffer so it can be read on the cpu
-        buffer_slice.map_async(MapMode::Read, move |r| match r {
-            // This will execute once the gpu is ready, so after the call to poll()
-            Ok(r) => s.send(r).expect("Failed to send map update"),
-            Err(err) => panic!("Failed to map buffer {err}"),
-        });
-
-        // In order for the mapping to be completed, one of three things must happen.
-        // One of those can be calling `Device::poll`. This isn't necessary on the web as devices
-        // are polled automatically but natively, we need to make sure this happens manually.
-        // `Maintain::Wait` will cause the thread to wait on native but not on WebGpu.
-
-        // This blocks until the gpu is done executing everything
-        render_device
-            .poll(PollType::wait_indefinitely())
-            .expect("Failed to poll device for map async");
-
-        // This blocks until the buffer is mapped
-        r.recv().expect("Failed to receive the map_async message");
-
-        // This could fail on app exit, if Main world clears resources (including receiver) while Render world still renders
-        let _ = sender.send(buffer_slice.get_mapped_range().unwrap().to_vec());
-
-        // We need to make sure all `BufferView`'s are dropped before we do what we're about
-        // to do.
-        // Unmap so that we can copy to the staging buffer in the next iteration.
-        image_copier.buffer.unmap();
-    }
-}
-
-/// Plugin for Render world part of work
-pub struct ImageCopyPlugin;
-impl Plugin for ImageCopyPlugin {
-    fn build(&self, app: &mut App) {
-        let (s, r) = crossbeam_channel::unbounded();
-
-        let render_app = app
-            .insert_resource(MainWorldreceiver(r))
-            .sub_app_mut(RenderApp);
-
-        render_app
-            .insert_resource(RenderWorldSender(s))
-            // Make ImageCopiers accessible in RenderWorld system and plugin
-            .add_systems(ExtractSchedule, image_copy_extract)
-            //  Receives image data from buffer to channel
-            // so we need to run it after the render graph is done
-            .add_systems(
-                Render,
-                receive_image_from_buffer.after(RenderSystems::Render),
-            )
-            .add_systems(RenderGraph, image_copy_driver);
-    }
-}
-
-fn update(
-    images_to_save: Query<&ImageToSave>,
-    mut scene_controller: ResMut<SceneController>,
-    mut images: ResMut<Assets<Image>>,
-    receiver: Res<MainWorldreceiver>,
-    mut app_exit_writer: MessageWriter<AppExit>,
-    mut file_number: Local<u32>,
-) {
-    if let SceneState::Render(n) = scene_controller.state {
-        if n < 1 {
-            // We don't want to block the main world on this,
-            // so we use try_recv which attempts to receive without blocking
-            let mut image_data = Vec::new();
-            while let Ok(data) = receiver.try_recv() {
-                // image generation could be faster than saving to fs,
-                // that's why use only last of them
-                image_data = data;
-            }
-
-            if !image_data.is_empty() {
-                for image in images_to_save.iter() {
-                    // Fill correct data form channel to image
-                    let mut img_bytes = images.get_mut(image.id()).unwrap();
-
-                    // We need to ensure that this works regardless of the image dimensions
-                    // If the image became wider when copying from the texture to the buffer,
-                    // then the data is reduced to its original size when copying from the buffer to the image.
-                    let row_bytes = img_bytes.width() as usize
-                        * img_bytes.texture_descriptor.format.pixel_size().unwrap();
-                    let aligned_row_bytes = RenderDevice::align_copy_bytes_per_row(row_bytes);
-                    if row_bytes == aligned_row_bytes {
-                        img_bytes.data.as_mut().unwrap().clone_from(&image_data);
-                    } else {
-                        // shrink data to original image size
-                        img_bytes.data = Some(
-                            image_data
-                                .chunks(aligned_row_bytes)
-                                .take(img_bytes.height() as usize)
-                                .flat_map(|row| &row[..row_bytes.min(row.len())])
-                                .cloned()
-                                .collect(),
-                        );
-                    }
-
-                    // Crate RGBA Image Buffer
-                    let img = match img_bytes.clone().try_into_dynamic() {
-                        Ok(img) => img.to_rgba8(),
-                        Err(e) => panic!("Failed to crate image buffer {e:?}"),
-                    };
-
-                    // Prepare directory for images
-                    let images_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("output");
-                    info!("saving image to: {images_dir:?}");
-                    std::fs::create_dir_all(&images_dir).unwrap();
-
-                    // Choose filename starting from 000.png
-                    let image_path = images_dir.join(format!("{:05}.png", file_number.deref()));
-                    *file_number.deref_mut() += 1;
-
-                    if let Err(e) = img.save(image_path) {
-                        panic!("Failed to save image: {e}");
-                    };
-                }
-
-                if scene_controller.single_image {
-                    app_exit_writer.write(AppExit::Success);
-                }
-            }
-        } else {
-            // clears channel for skipped frames
-            while receiver.try_recv().is_ok() {}
-            scene_controller.state = SceneState::Render(n - 1);
-        }
-    }
-}
-
-pub struct CaptureFramePlugin;
-impl Plugin for CaptureFramePlugin {
-    fn build(&self, app: &mut App) {
-        info!("Adding CaptureFramePlugin");
-        app.add_systems(PostUpdate, update);
-    }
-}
+use crate::{Args, StudioKey, bake::InitialBake, key_transform};
 
 pub struct HeadlessPlugin;
 
 impl Plugin for HeadlessPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(ClearColor(Color::srgb_u8(0, 0, 0)))
-            .insert_resource(SceneController::new(1920, 1080, true))
-            .add_plugins(
-                DefaultPlugins
-                    .set(ImagePlugin::default_nearest())
-                    .set(AssetPlugin {
-                        file_path: crate::shared_assets_path(),
-                        ..default()
-                    })
-                    .set(WindowPlugin {
-                        primary_window: None,
-                        exit_condition: ExitCondition::DontExit,
-                        ..default()
-                    })
-                    .disable::<WinitPlugin>(),
-            )
-            .add_plugins(ImageCopyPlugin)
-            .add_plugins(CaptureFramePlugin)
-            .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
-                1.0 / 60.0,
-            )))
-            .add_observer(added_render_target);
+        app.add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: crate::shared_assets_path(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                })
+                .disable::<WinitPlugin>(),
+        )
+        .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
+            1.0 / 60.0,
+        )))
+        .init_resource::<Capture>()
+        .add_observer(setup_target)
+        .add_observer(|_: On<WorldInstanceReady>, mut capture: ResMut<Capture>| {
+            capture.scene_ready = true;
+        })
+        .add_systems(Update, capture_when_ready);
+        app.sub_app_mut(RenderApp)
+            .add_systems(ExtractSchedule, report_pipelines);
+    }
+}
+
+#[derive(Resource, Default)]
+struct Capture {
+    scene_ready: bool,
+    pipelines_ready: bool,
+    ready_frames: u8,
+    requested: u32,
+    received: u32,
+    linear_sum: Vec<f32>,
+}
+
+fn setup_target(
+    camera: On<Add<Camera3d>>,
+    mut commands: Commands,
+    args: Res<Args>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let image =
+        Image::new_target_texture(args.width, args.height, TextureFormat::Rgba8UnormSrgb, None);
+    commands
+        .entity(camera.entity)
+        .insert(RenderTarget::Image(images.add(image).into()));
+}
+
+fn report_pipelines(cache: Res<PipelineCache>, mut world: ResMut<MainWorld>) {
+    world.resource_mut::<Capture>().pipelines_ready = cache
+        .pipelines()
+        .all(|p| matches!(p.state, CachedPipelineState::Ok(_)));
+}
+
+impl Capture {
+    fn should_request(&mut self, assets_ready: bool, samples: u32) -> bool {
+        if self.requested >= samples || self.requested - self.received >= 2 {
+            return false;
+        }
+        if !(self.scene_ready && self.pipelines_ready && assets_ready) {
+            self.ready_frames = 0;
+            return false;
+        }
+        // Allow extraction, GPU asset preparation and late pipeline specialization.
+        self.ready_frames += 1;
+        self.ready_frames >= 3
+    }
+}
+
+/// A stratified pixel footprint and a sunflower disk on the studio light.
+fn sample_offsets(i: u32, samples: u32) -> (Vec2, Vec2) {
+    if samples == 1 {
+        return (Vec2::ZERO, Vec2::ZERO);
+    }
+    let t = (i as f32 + 0.5) / samples as f32;
+    let y = (i.reverse_bits() as f32 / 4294967296.0 + 0.5 / samples as f32).fract();
+    let pixel = Vec2::new(t, y) - Vec2::splat(0.5);
+    let disk = Vec2::from_angle(i as f32 * 2.3999631) * t.sqrt();
+    (pixel, disk)
+}
+
+fn capture_when_ready(
+    mut commands: Commands,
+    args: Res<Args>,
+    mut capture: ResMut<Capture>,
+    camera: Single<(Entity, &RenderTarget, Option<&EnvironmentMapLight>), With<Camera3d>>,
+    mut key: Query<&mut Transform, With<StudioKey>>,
+    pending: Query<Entity, With<InitialBake>>,
+    server: Res<AssetServer>,
+    time: Res<Time<Real>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if time.elapsed_secs() > 180.0 + 10.0 * capture.received as f32 {
+        error!(
+            "Capture timeout: scene={}, pending bakes={}, pipelines={}, requested={}, received={}",
+            capture.scene_ready,
+            pending.iter().count(),
+            capture.pipelines_ready,
+            capture.requested,
+            capture.received
+        );
+        exit.write(AppExit::error());
+        return;
+    }
+    let (entity, target, environment) = *camera;
+    let maps_ready = environment.is_none_or(|env| {
+        server.is_loaded(&env.diffuse_map) && server.is_loaded(&env.specular_map)
+    });
+    // DLSS and Solari maintain their own temporal histories.
+    let samples = if args.raytracing { 1 } else { args.samples };
+    if capture.should_request(pending.is_empty() && maps_ready, samples) {
+        if samples > 1 {
+            let (offset, disk) = sample_offsets(capture.requested, samples);
+            commands.entity(entity).insert(TemporalJitter { offset });
+            for mut transform in &mut key {
+                *transform = key_transform(disk);
+            }
+        }
+        capture.requested += 1;
+        info!("Requesting sample {}/{}", capture.requested, samples);
+        commands
+            .spawn(Screenshot(target.clone()))
+            .observe(save_frame);
+    }
+}
+
+fn save_frame(
+    event: On<ScreenshotCaptured>,
+    args: Res<Args>,
+    mut capture: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let path = args
+        .output
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("output/00000.png"));
+    let mut save = || -> Result<bool, Box<dyn std::error::Error>> {
+        let mut rgb = event.image.clone().try_into_dynamic()?.to_rgb8();
+        let samples = if args.raytracing { 1 } else { args.samples };
+        capture.received += 1;
+        if samples > 1 {
+            // ScreenshotCaptured is already tone mapped. Average in display-linear
+            // space to avoid a dark fringe where hair overlaps the background.
+            let decode: [f32; 256] =
+                std::array::from_fn(|i| Srgba::gamma_function(i as f32 / 255.0));
+            capture.linear_sum.resize(rgb.as_raw().len(), 0.0);
+            for (sum, &value) in capture.linear_sum.iter_mut().zip(rgb.as_raw()) {
+                *sum += decode[value as usize];
+            }
+            if capture.received < samples {
+                return Ok(false);
+            }
+            for (value, &sum) in rgb.as_mut().iter_mut().zip(&capture.linear_sum) {
+                *value =
+                    (Srgba::gamma_function_inverse(sum / samples as f32) * 255.0).round() as u8;
+            }
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        rgb.save(&path)?;
+        Ok(true)
+    };
+    match save() {
+        Ok(false) => return,
+        Err(err) => {
+            error!("Cannot save {}: {err}", path.display());
+            exit.write(AppExit::error());
+        }
+        Ok(true) => {
+            info!("Saved {}", path.display());
+            exit.write(AppExit::Success);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_for_bakes_and_late_pipelines_then_captures_once() {
+        let mut capture = Capture::default();
+        assert!(!capture.should_request(true, 1));
+        capture.scene_ready = true;
+        capture.pipelines_ready = true;
+        assert!(!capture.should_request(false, 1));
+        assert!(!capture.should_request(true, 1));
+        assert!(!capture.should_request(true, 1));
+        capture.pipelines_ready = false;
+        assert!(!capture.should_request(true, 1));
+        capture.pipelines_ready = true;
+        assert!(!capture.should_request(true, 1));
+        assert!(!capture.should_request(true, 1));
+        assert!(capture.should_request(true, 1));
+        capture.requested = 1;
+        assert!(!capture.should_request(true, 1));
+    }
+
+    #[test]
+    fn sample_domains_and_single_exposure_center() {
+        assert_eq!(sample_offsets(0, 1), (Vec2::ZERO, Vec2::ZERO));
+        for n in 2..=64 {
+            for i in 0..n {
+                let (pixel, light) = sample_offsets(i, n);
+                assert!(pixel.abs().max_element() <= 0.5);
+                assert!(light.length() <= 1.0);
+            }
+        }
     }
 }
