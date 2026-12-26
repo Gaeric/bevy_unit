@@ -225,10 +225,11 @@ where
 
         if let Ok(mut e) = world.get_entity_mut(entity) {
             e.insert((
-                MeshMaterial3d(baked.material),
+                MeshMaterial3d(baked.material.clone()),
                 recipe_mat.clone(),
                 InitialBake,
             ));
+            crate::portrait::specialize(world, entity, R::LABEL, &baked.material);
             world
                 .resource_mut::<PendingBakeRequests<R>>()
                 .items

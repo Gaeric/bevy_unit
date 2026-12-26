@@ -70,7 +70,7 @@ struct Args {
     #[arg(long, conflicts_with_all = ["light", "flat"])]
     backlight: bool,
     /// Cumulative forward material stages. Baseline uses the baked PBR maps.
-    #[arg(long, value_enum, default_value = "baseline", conflicts_with_all = ["extended", "raytracing"])]
+    #[arg(long, value_enum, default_value = "skin", conflicts_with_all = ["extended", "raytracing"])]
     stage: portrait::Stage,
     #[arg(short = 'r', long, conflicts_with = "extended")]
     raytracing: bool,
@@ -158,6 +158,9 @@ fn main() {
         app.add_plugins(ExtMatPlugin);
     } else {
         app.add_plugins(BakeMatPlugin);
+        if !args.raytracing {
+            portrait::install(&mut app, args.stage);
+        }
     }
 
     if args.sphere {

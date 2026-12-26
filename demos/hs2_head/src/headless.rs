@@ -119,6 +119,7 @@ fn capture_when_ready(
     camera: Single<(Entity, &RenderTarget, Option<&EnvironmentMapLight>), With<Camera3d>>,
     mut key: Query<&mut Transform, With<StudioKey>>,
     pending: Query<Entity, With<InitialBake>>,
+    thickness: Option<Res<crate::portrait::Thickness>>,
     server: Res<AssetServer>,
     time: Res<Time<Real>>,
     mut exit: MessageWriter<AppExit>,
@@ -141,7 +142,8 @@ fn capture_when_ready(
     });
     // DLSS and Solari maintain their own temporal histories.
     let samples = if args.raytracing { 1 } else { args.samples };
-    if capture.should_request(pending.is_empty() && maps_ready, samples) {
+    let thickness_ready = thickness.is_none_or(|map| server.is_loaded(&map.0));
+    if capture.should_request(pending.is_empty() && maps_ready && thickness_ready, samples) {
         if samples > 1 {
             let (offset, disk) = sample_offsets(capture.requested, samples);
             commands.entity(entity).insert(TemporalJitter { offset });
