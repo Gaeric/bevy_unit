@@ -54,6 +54,14 @@ struct Args {
     #[arg(short = 'b', long)]
     bake: bool,
 
+    /// Start with the nylon layer enabled. Press N to toggle.
+    #[arg(long, conflicts_with = "bake")]
+    nylon: bool,
+
+    /// Start with the smoke variant. Press H to switch variants.
+    #[arg(long, requires = "nylon")]
+    smoke: bool,
+
     /// Frame the lower legs for a fixed-camera comparison.
     #[arg(long)]
     leg_view: bool,

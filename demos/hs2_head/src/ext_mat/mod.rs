@@ -86,6 +86,7 @@ impl Plugin for ExtMatPlugin {
             MaterialPlugin::<ExtendedMaterial<StandardMaterial, BodyMaterialExt>>::default(),
         ));
 
+        app.add_systems(Update, body::sync_nylon);
         app.add_systems(Startup, |mut registry: ResMut<MaterialRegistry>| {
             register_ext::<EyeMaterialExt>(&mut registry, "Eyes_");
             register_ext::<EyelashMaterialExt>(&mut registry, "Eyelashes_");
