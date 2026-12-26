@@ -649,6 +649,34 @@ fn compute<R: BakeRecipe>(
     }
 }
 
+/// The greybox ships without image sets for these surfaces. Use constant
+/// PBR inputs and leave any future textured replacements untouched.
+struct SolidSurface {
+    tint: Color,
+    roughness: f32,
+    reflectance: f32,
+}
+
+impl MaterialApplier for SolidSurface {
+    fn apply(&self, entity: Entity, base: &StandardMaterial, world: &mut World) {
+        if base.base_color_texture.is_some() {
+            return;
+        }
+        let handle = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                base_color: self.tint,
+                perceptual_roughness: self.roughness,
+                reflectance: self.reflectance,
+                metallic: 0.0,
+                ..base.clone()
+            });
+        if let Ok(mut target) = world.get_entity_mut(entity) {
+            target.insert(MeshMaterial3d(handle));
+        }
+    }
+}
+
 /// Bake route facade: installs the render-world pipelines for every part
 /// recipe and registers each one in the shared [`MaterialRegistry`].
 pub struct BakeMatPlugin;
@@ -704,6 +732,26 @@ impl Plugin for BakeMatPlugin {
             register_bake::<HairBake004>(&mut registry, "hair_.004");
             register_bake::<HairBake005>(&mut registry, "hair_.005");
             register_bake::<HairBake006>(&mut registry, "hair_.006");
+
+            for (name, tint, roughness, reflectance) in [
+                ("Nails_", [232, 174, 157], 0.25, 0.46),
+                ("Gums", [168, 80, 84], 0.38, 0.38),
+                ("Tongue_", [183, 91, 98], 0.34, 0.38),
+                ("Teeth.002", [227, 219, 198], 0.31, 0.50),
+                ("clothing_.004", [45, 62, 79], 0.80, 0.32),
+                ("clothing_", [33, 41, 56], 0.72, 0.36),
+                ("clothing_.002", [52, 40, 39], 0.41, 0.44),
+            ] {
+                let [r, g, b] = tint;
+                registry.register(
+                    name,
+                    Arc::new(SolidSurface {
+                        tint: Color::srgb_u8(r, g, b),
+                        roughness,
+                        reflectance,
+                    }),
+                );
+            }
         });
     }
 }

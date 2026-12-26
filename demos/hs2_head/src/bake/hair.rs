@@ -18,7 +18,7 @@ const HAIR_BAKE_SHADER_ASSET_PATH: &str = "materials/shaders/hs2_head_bake_hair.
 pub struct HairBakeUniform {
     /// rgb = hair color, a unused.
     pub hair_color: Vec4,
-    /// x = roughness, y = gamma R, z = gamma G.
+    /// x = maximum strand roughness, y = gamma R, z = gamma G.
     pub surface: Vec4,
 }
 
@@ -28,31 +28,29 @@ impl Default for HairBakeUniform {
     }
 }
 
-/// Shared parameters: roughness is a template constant and the gamma recenters
-/// the `*_converted` normal maps. `hair_color` is the template default; the
-/// importer overwrites it with the character's hair color.
+/// Chestnut pigment in linear space. Leave room for gloss variation in the
+/// strand mask and for extra roughness from unresolved normal detail.
 ///
 /// The gamma values are measured the way `importer.py:estimate_bump_gamma`
 /// does it, `gamma = -1 / log2(median)`, on the delivered files:
 /// `b_03_00/b_03_01/f_13_00/s_04_00_BumpMap_converted` share one file
 /// (median R 0.502, G 0.651).
 const HAIR_PARAMS: HairBakeUniform = HairBakeUniform {
-    hair_color: Vec4::new(0.698, 0.6039, 0.5537, 1.0),
-    surface: Vec4::new(0.4364, 1.006, 1.615, 0.0),
+    hair_color: Vec4::new(0.145, 0.067, 0.040, 1.0),
+    surface: Vec4::new(0.545, 1.006, 1.615, 0.0),
 };
 
-/// `hair_.003` (`b_03_acs`) uses its own normal map (median R 0.482, G 0.651),
-/// so its red-channel gamma differs from [`HAIR_PARAMS`].
+/// `hair_.003` (`b_03_acs`) uses a 512² normal map with channel medians
+/// R = 127/255, G = 167/255. Recenter both independently.
 const HAIR_ACS_PARAMS: HairBakeUniform = HairBakeUniform {
-    hair_color: Vec4::new(0.698, 0.6039, 0.5537, 1.0),
-    surface: Vec4::new(0.4364, 0.951, 1.615, 0.0),
+    hair_color: Vec4::new(0.042, 0.024, 0.022, 1.0),
+    surface: Vec4::new(0.545, 0.994, 1.638, 0.0),
 };
 
 /// `StandardMaterial` shared by all seven hair parts.
 ///
-/// The baked base-colour map carries the strand alpha in its alpha channel; the
-/// material blends so the overlapping card shells composite like the Blender
-/// template instead of cutting hard edges.
+/// Strands run along V. Broaden the GGX lobe along U (mesh tangent) to
+/// produce a band of highlights across the strands as the light moves.
 fn hair_standard_material(
     base_color: &Handle<Image>,
     normal: &Handle<Image>,
@@ -64,8 +62,13 @@ fn hair_standard_material(
         normal_map_texture: Some(normal.clone()),
         metallic_roughness_texture: Some(metallic_roughness.clone()),
         perceptual_roughness: 1.0,
-        metallic: 1.0,
-        alpha_mode: AlphaMode::Blend,
+        metallic: 0.0,
+        // Keratin IOR ~1.55 gives F0 ~0.047. Bevy uses F0 = 0.16 * reflectance².
+        reflectance: 0.54,
+        anisotropy_strength: 0.56,
+        // Intersecting cards must write depth. With MSAA disabled Bevy
+        // falls back to a 0.5 cutoff on the same linear coverage texture.
+        alpha_mode: AlphaMode::AlphaToCoverage,
         // Hair cards are single-sided geometry.
         double_sided: true,
         cull_mode: None,
@@ -102,6 +105,8 @@ impl BakeRecipe for HairBake {
     type Output = StandardMaterial;
 
     const LABEL: &'static str = "hair";
+    // The seven parts share tiled UVs, including negative U on the bangs.
+    const REPEAT: bool = true;
 
     fn shader() -> ShaderRef {
         HAIR_BAKE_SHADER_ASSET_PATH.into()
@@ -208,6 +213,7 @@ impl BakeRecipe for HairBake001 {
     type Output = StandardMaterial;
 
     const LABEL: &'static str = "hair_001";
+    const REPEAT: bool = true;
 
     fn shader() -> ShaderRef {
         HAIR_BAKE_SHADER_ASSET_PATH.into()
@@ -314,6 +320,7 @@ impl BakeRecipe for HairBake002 {
     type Output = StandardMaterial;
 
     const LABEL: &'static str = "hair_002";
+    const REPEAT: bool = true;
 
     fn shader() -> ShaderRef {
         HAIR_BAKE_SHADER_ASSET_PATH.into()
@@ -420,6 +427,7 @@ impl BakeRecipe for HairBake003 {
     type Output = StandardMaterial;
 
     const LABEL: &'static str = "hair_003";
+    const REPEAT: bool = true;
 
     fn shader() -> ShaderRef {
         HAIR_BAKE_SHADER_ASSET_PATH.into()
@@ -430,7 +438,8 @@ impl BakeRecipe for HairBake003 {
     }
 
     fn output_size() -> UVec2 {
-        SIZE
+        // The crown accessory has a 256² main sheet and a 512² normal map.
+        UVec2::splat(512)
     }
 
     fn output_specs() -> &'static [BakeOutputSpec] {
@@ -526,6 +535,7 @@ impl BakeRecipe for HairBake004 {
     type Output = StandardMaterial;
 
     const LABEL: &'static str = "hair_004";
+    const REPEAT: bool = true;
 
     fn shader() -> ShaderRef {
         HAIR_BAKE_SHADER_ASSET_PATH.into()
@@ -632,6 +642,7 @@ impl BakeRecipe for HairBake005 {
     type Output = StandardMaterial;
 
     const LABEL: &'static str = "hair_005";
+    const REPEAT: bool = true;
 
     fn shader() -> ShaderRef {
         HAIR_BAKE_SHADER_ASSET_PATH.into()
@@ -738,6 +749,7 @@ impl BakeRecipe for HairBake006 {
     type Output = StandardMaterial;
 
     const LABEL: &'static str = "hair_006";
+    const REPEAT: bool = true;
 
     fn shader() -> ShaderRef {
         HAIR_BAKE_SHADER_ASSET_PATH.into()

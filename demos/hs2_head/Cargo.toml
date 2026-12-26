@@ -16,6 +16,7 @@ bevy = { version = "0.20.1", features = [
         "free_camera",
         "dds",
         "bevy_solari",
+        "pbr_anisotropy_texture",
 ] }
 clap = { version = "4.0", features = ["derive"] }
 crossbeam-channel = "0.5.0"

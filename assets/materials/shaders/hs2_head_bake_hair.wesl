@@ -1,19 +1,11 @@
-// Bakes the HS2 hair material template (`test_hair` in the prefab).
-//
-// The template is a plain Principled BSDF, not a skin shader:
-//   * Base Color  = constant (the importer writes the character's hair color)
-//   * Alpha       = texture alpha
-//   * Metallic    = texture green channel
-//   * Roughness   = 0.4364 (constant)
-//   * Normal      = *_converted normal map, recentered per channel
-//
-// The Blender-only Displacement (two Wave Textures) is not ported: it is a
-// render-time strand effect, not part of the game material.
+// Bake the HS2 hair sheets for Bevy's anisotropic dielectric material.
+// Keep the original alpha as coverage. Repurpose the template's metallic
+// mask for pigment and sheen variation so specular reflections stay neutral.
 
 struct HairBakeParams {
     // rgb = hair color (linear).
     hair_color: vec4<f32>,
-    // x = roughness, y = gamma of the normal map red channel,
+    // x = maximum strand roughness, y = gamma of the normal map red channel,
     // z = gamma of the normal map green channel.
     surface: vec4<f32>,
 }
@@ -36,6 +28,12 @@ var out_normal: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(7)
 var out_metallic_roughness: texture_storage_2d<rgba8unorm, write>;
 
+fn decode_normal(uv: vec2<f32>) -> vec3<f32> {
+    let sample_rg = textureSampleLevel(bump_texture, bump_sampler, uv, 0.0).rg;
+    let recentered = pow(max(sample_rg, vec2<f32>(0.0)), params.surface.yz);
+    return normalize(vec3<f32>(recentered * 2.0 - 1.0, 1.0));
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn bake(@builtin(global_invocation_id) invocation_id: vec3<u32>) {
     let size = vec2<u32>(textureDimensions(out_base_color));
@@ -46,17 +44,29 @@ fn bake(@builtin(global_invocation_id) invocation_id: vec3<u32>) {
     let uv = (vec2<f32>(invocation_id.xy) + vec2<f32>(0.5)) / vec2<f32>(size);
 
     let texel = textureSampleLevel(hair_texture, hair_sampler, uv, 0.0);
-    let normal_texel = textureSampleLevel(bump_texture, bump_sampler, uv, 0.0);
+    let pigment = mix(vec3<f32>(0.63, 0.60, 0.58), vec3<f32>(0.89), texel.g);
+    let color = params.hair_color.rgb * pigment;
 
-    // Same recentering as the skin bake: the *_converted maps do not have their
-    // medians at 0.5, so a per-channel gamma is applied before decoding.
-    let recentered = pow(max(normal_texel.rg, vec2<f32>(0.0)), params.surface.yz);
-    let normal = normalize(vec3<f32>((recentered - 0.5) * 2.0, 1.0));
+    // Decode before filtering the 2K sheet into the 1K bake. For unit vectors
+    // E[|N - mean|²] = 1 - |mean|². Retain some of this subpixel spread in
+    // the GGX slope width to avoid sharp highlights on unresolved fibers.
+    var mean: vec3<f32>;
+    if textureDimensions(bump_texture).x > size.x {
+        let d = vec2<f32>(0.25) / vec2<f32>(size);
+        let diagonal = vec2<f32>(d.x, -d.y);
+        mean = 0.25 * (decode_normal(uv - d) + decode_normal(uv + d)
+                     + decode_normal(uv - diagonal) + decode_normal(uv + diagonal));
+    } else {
+        mean = decode_normal(uv);
+    }
+    let variance = max(0.0, 1.0 - dot(mean, mean));
+    let normal = normalize(mean);
+    let gloss_roughness = clamp(params.surface.x - 0.075 * texel.g, 0.30, 1.0);
+    let width = gloss_roughness * gloss_roughness;
+    let roughness = sqrt(sqrt(min(1.0, width * width + 0.25 * variance)));
 
     let pixel = vec2<i32>(invocation_id.xy);
-    textureStore(out_base_color, pixel, vec4<f32>(params.hair_color.rgb, texel.a));
+    textureStore(out_base_color, pixel, vec4<f32>(color, texel.a));
     textureStore(out_normal, pixel, vec4<f32>(normal * 0.5 + 0.5, 1.0));
-    // Metallic comes from the texture's green channel, roughness from the
-    // material constant.
-    textureStore(out_metallic_roughness, pixel, vec4<f32>(1.0, params.surface.x, texel.g, 1.0));
+    textureStore(out_metallic_roughness, pixel, vec4<f32>(1.0, roughness, 0.0, 1.0));
 }
