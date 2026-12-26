@@ -67,19 +67,8 @@ fn nylonSheen(p: vec3f, n: vec3f, v: vec3f, cos_view: f32) -> vec3f {
 }
 
 // Torso_ leg islands in hs2_body_greybox_mini_2.glb, with a 10x root scale.
-fn applyNylon(uv: vec2f, p: vec3f, n: vec3f, v: vec3f, lit: vec3f, params: vec4f) -> vec3f {
-  if params.x <= 0.0 || p.y * 0.1 >= 1.115 || uv.x >= 0.505 {
-    return lit;
-  }
-
-  // sync_nylon sends 1 for sheer and 8 for smoke. Treat these as presets.
-  let optical_depth = select(0.20, 0.45, params.y == 8.0);
-  let cos_view = saturate(dot(n, v));
-  let transmission = exp(-optical_depth / max(cos_view, 0.05));
-  var nylon = lit * transmission;
-  @if(ENVIRONMENT_MAP)
-  nylon += params.z * nylonSheen(p, n, v, cos_view);
-  return mix(lit, nylon, saturate(params.x));
+fn nylonCoverage(uv: vec2f, p: vec3f, strength: f32) -> f32 {
+  return select(0.0, saturate(strength), p.y * 0.1 < 1.115 && uv.x < 0.505);
 }
 
 @fragment
@@ -114,17 +103,34 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
   pbr_input.material.base_color = base_color;
 
-  var out: FragmentOutput;
-  out.color = apply_pbr_lighting(pbr_input);
-
   @if(BINDLESS)
   let params = nylon_data[body_material_ext_indices[slot].nylon];
   @else
   let params = nylon_data;
 
-  let shaded = applyNylon(in.uv, in.world_position.xyz,
-      normalize(pbr_input.N), normalize(pbr_input.V), out.color.rgb, params);
-  out.color = vec4f(shaded, out.color.a);
+  let coverage = nylonCoverage(in.uv, in.world_position.xyz, params.x);
+  // sync_nylon sends 1 for sheer and 8 for smoke.
+  let optical_depth = select(0.20, 0.45, params.y == 8.0);
+  let n = normalize(pbr_input.N);
+  let v = normalize(pbr_input.V);
+  let cos_view = saturate(dot(n, v));
+  let transmission = exp(-optical_depth / max(cos_view, 0.05));
+
+  // Soften the skin highlight under the fabric before Bevy evaluates direct
+  // and indirect lighting. Dielectric F0 scales with reflectance squared.
+  let scatter = coverage * (1.0 - transmission);
+  pbr_input.material.reflectance *= sqrt(1.0 - scatter);
+  let roughness = pbr_input.material.perceptual_roughness;
+  pbr_input.material.perceptual_roughness = mix(roughness, max(roughness, 0.72), scatter);
+
+  var out: FragmentOutput;
+  out.color = apply_pbr_lighting(pbr_input);
+  if coverage > 0.0 {
+    var nylon = out.color.rgb * transmission;
+    @if(ENVIRONMENT_MAP)
+    nylon += params.z * pbr_input.specular_occlusion * nylonSheen(in.world_position.xyz, n, v, cos_view);
+    out.color = vec4f(mix(out.color.rgb, nylon, coverage), out.color.a);
+  }
   out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 
   return out;
