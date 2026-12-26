@@ -133,6 +133,7 @@ fn applyNylon(uv:vec2f, p:vec3f, n:vec3f, v:vec3f, lit:vec3f, light:vec3f, param
     let stitch=course+vec2f(0.,lateral)+vec2f(.24,-.14)*edge*yarnNoise(course*.032);
     let bend=smoothstep(.25,.53,p.y)*(1.-smoothstep(.59,.78,p.y));
     let axis=normalize(vec3f(-sign(p.x)*.058*bend,1.,.18*bend-.04));
+    let nv=saturate(dot(n,v));
     let nl=dot(n,light);
     let L=dot(max(lit,vec3f(0.)),vec3f(.2126,.7152,.0722));
     let scale=sqrt(max(.0,L)*.48);
@@ -141,6 +142,7 @@ fn applyNylon(uv:vec2f, p:vec3f, n:vec3f, v:vec3f, lit:vec3f, light:vec3f, param
     let uneven=yarnNoise(stitch*.109);
     let run=yarnNoise(stitch*vec2f(.255,.128)+11.);
     let warp=yarnNoise(stitch*vec2f(.071,.019)+3.7);
+    let hair=yarnNoise(stitch*vec2f(.37,.41)-2.);
     let filters=1.-smoothstep(.76,1.84,perPixel);
     let threadDetail=clamp(params.w,0.,1.5)*mix(.25,1.,edge);
     let daylight=smoothstep(.1,1.44,L);
@@ -149,16 +151,25 @@ fn applyNylon(uv:vec2f, p:vec3f, n:vec3f, v:vec3f, lit:vec3f, light:vec3f, param
     let yarn=Yarn(vec3f(.009,.0075,.011),tau,vec3f(.866,.967,1.105),
         params.z,vec2f(-.01,-.072),vec2f(.161,.053),
         (.287-.170*dense)*threadDetail);
-    let secondary=.34;
-    let sheen=.91;
+    let flicker=threadDetail*(filters*(.218*run+.291*hair)+resolved*1.193*grain+.206*warp+.152*uneven);
+    let secondary=.34+1.33*max(0.,flicker);
+    let sheen=max(.074,.91+flicker);
     let drive=vec3f(scale)*(.142+.169*contrast)*sheen*(1.-.29*daylight);
-    let rim=scale*vec3f(.104,.11,.119)*.7;
+    let rim=scale*vec3f(.104,.11,.119)*max(.16,.7+1.21*flicker);
     let trans=fibreVeil(n,axis,v,light,stitch,1.+.12*bend,.028*warp+.009*uneven,yarn,
         lit*mix(vec3f(1.006,.997,1.01),vec3f(.855,.921,1.02),dense),
         vec3f(2.36*L),drive,secondary,normalize(vec3f(.8,.34,.15)),rim,0.,vec2f(0.),dx,dy);
+    // Sparse filament tips in fabric space. The footprint tracks distance and foreshortening.
+    let cell=floor(stitch*.497);
+    let offset=vec2f(rand2(cell+26.4),rand2(cell+3.17))*.54+.23;
+    let dd=fract(stitch*.497)-offset;
+    let radius=clamp(.11+.245*perPixel,.11,.32);
+    let spot=exp2(-2.69*dot(dd,dd)/(radius*radius))*smoothstep(.82,.989,rand2(cell-6.94));
+    let spark=spot*(1.-smoothstep(.38,1.13,perPixel))*threadDetail*saturate(2.5*nv);
     let absorb=threadDetail*(.021*uneven+.017*filters*run+.041*resolved*grain);
     let diffuseColor=trans.diffuse*(1.+absorb);
-    return mix(lit,diffuseColor+trans.specular,saturate(params.x));
+    let spec=trans.specular*(1.+2.47*spark)+.026*params.z*scale*spark;
+    return mix(lit,diffuseColor+spec,saturate(params.x));
 }
 
 @fragment
