@@ -70,6 +70,13 @@ fn setup_target(
     commands
         .entity(camera.entity)
         .insert(RenderTarget::Image(images.add(image).into()));
+    // Has<TemporalJitter> changes the mesh pipeline key. Warm that exact
+    // variant during startup, before requesting the first sample.
+    if args.samples > 1 && !args.raytracing {
+        commands
+            .entity(camera.entity)
+            .insert(TemporalJitter { offset: Vec2::ZERO });
+    }
 }
 
 fn report_pipelines(cache: Res<PipelineCache>, mut world: ResMut<MainWorld>) {
@@ -164,6 +171,22 @@ fn save_frame(
         let mut rgb = event.image.clone().try_into_dynamic()?.to_rgb8();
         let samples = if args.raytracing { 1 } else { args.samples };
         capture.received += 1;
+        // Log sparse frame statistics so regressions can detect even one
+        // incomplete capture hidden by the average of many samples.
+        let mut moments = (0.0_f64, 0.0_f64, 0.0_f64);
+        for px in rgb.pixels().step_by(97) {
+            let luma =
+                0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]);
+            moments.0 += luma;
+            moments.1 += luma * luma;
+            moments.2 += 1.0;
+        }
+        let mean = moments.0 / moments.2;
+        let stddev = (moments.1 / moments.2 - mean * mean).max(0.0).sqrt();
+        info!(
+            "Readback {} mean={mean:.2} std={stddev:.2}",
+            capture.received
+        );
         if samples > 1 {
             // ScreenshotCaptured is already tone mapped. Average in display-linear
             // space to avoid a dark fringe where hair overlaps the background.
