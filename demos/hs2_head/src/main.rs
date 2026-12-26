@@ -39,7 +39,7 @@ pub(crate) fn shared_assets_path() -> String {
         .into_owned()
 }
 
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Resource)]
 struct Args {
     #[arg(short = 'o', long)]
     orbit: bool,
@@ -53,6 +53,10 @@ struct Args {
 
     #[arg(short = 'b', long)]
     bake: bool,
+
+    /// Frame the lower legs for a fixed-camera comparison.
+    #[arg(long)]
+    leg_view: bool,
 }
 
 fn main() {
@@ -102,6 +106,7 @@ fn main() {
         ..default()
     });
 
+    app.insert_resource(args);
     app.add_systems(Startup, setup_camera);
     app.add_systems(Startup, setup);
     app.run();
@@ -117,12 +122,13 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
     ));
 }
 
-fn setup_camera(mut commands: Commands) {
-    commands.spawn((
-        Hdr,
-        Camera3d::default(),
-        Transform::from_xyz(0.0, 18.0, 20.0).looking_at(Vec3::new(0.0, 15.0, 0.0), Dir3::Y),
-    ));
+fn setup_camera(mut commands: Commands, args: Res<Args>) {
+    let transform = if args.leg_view {
+        Transform::from_xyz(4.0, 6.0, 8.25).looking_at(Vec3::new(0.0, 6.0, -0.25), Dir3::Y)
+    } else {
+        Transform::from_xyz(0.0, 18.0, 20.0).looking_at(Vec3::new(0.0, 15.0, 0.0), Dir3::Y)
+    };
+    commands.spawn((Hdr, Camera3d::default(), transform));
 }
 
 fn added_lights(camera: On<Add<Camera3d>>, mut commands: Commands, asset_server: Res<AssetServer>) {
