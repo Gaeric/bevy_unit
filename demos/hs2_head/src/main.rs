@@ -70,7 +70,7 @@ struct Args {
     #[arg(long, conflicts_with_all = ["light", "flat"])]
     backlight: bool,
     /// Cumulative forward material stages. Baseline uses the baked PBR maps.
-    #[arg(long, value_enum, default_value = "skin", conflicts_with_all = ["extended", "raytracing"])]
+    #[arg(long, value_enum, default_value = "hair", conflicts_with_all = ["extended", "raytracing"])]
     stage: portrait::Stage,
     #[arg(short = 'r', long, conflicts_with = "extended")]
     raytracing: bool,

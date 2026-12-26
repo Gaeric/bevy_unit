@@ -14,6 +14,7 @@ use crate::Args;
 pub enum Stage {
     Baseline,
     Skin,
+    Hair,
 }
 
 #[derive(Resource)]
@@ -34,6 +35,18 @@ impl MaterialExtension for Skin {
     }
 }
 
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+struct Fiber {
+    #[uniform(100)]
+    params: Vec4,
+}
+
+impl MaterialExtension for Fiber {
+    fn fragment_shader() -> ShaderRef {
+        "materials/shaders/hs2_fiber.wesl".into()
+    }
+}
+
 pub fn install(app: &mut App, stage: Stage) {
     if stage >= Stage::Skin {
         app.add_plugins(MaterialPlugin::<ExtendedMaterial<StandardMaterial, Skin>>::default());
@@ -47,6 +60,9 @@ pub fn install(app: &mut App, stage: Stage) {
             })
             .load("materials/skin_thickness.png");
         app.insert_resource(Thickness(map));
+    }
+    if stage >= Stage::Hair {
+        app.add_plugins(MaterialPlugin::<ExtendedMaterial<StandardMaterial, Fiber>>::default());
     }
 }
 
@@ -87,6 +103,22 @@ pub fn specialize(
         // Burley diffusion distances in mm, and head-only cross-surface transport.
         let profile = Vec4::new(1.70, 0.62, 0.32, if label == "head" { 1.0 } else { 0.0 });
         attach(world, entity, base, Skin { profile, thickness });
+    } else if args.stage >= Stage::Hair
+        && let Some(index) = hair_index(label)
+    {
+        let params = Vec4::new(f32::from(index), 1.0, 1.0, 1.0);
+        attach(world, entity, base, Fiber { params });
+    }
+}
+
+fn hair_index(label: &str) -> Option<u8> {
+    match label {
+        "hair" => Some(0),
+        _ => label
+            .strip_prefix("hair_")?
+            .parse::<u8>()
+            .ok()
+            .filter(|i| (1..=6).contains(i)),
     }
 }
 
@@ -96,8 +128,18 @@ mod tests {
     use clap::Parser;
 
     #[test]
+    fn all_seven_hair_sheets_use_distinct_indices() {
+        assert_eq!(hair_index("hair"), Some(0));
+        for i in 1..=6 {
+            assert_eq!(hair_index(&format!("hair_{i:03}")), Some(i));
+        }
+        assert_eq!(hair_index("hair_007"), None);
+        assert_eq!(hair_index("eye"), None);
+    }
+
+    #[test]
     fn forward_defaults_and_explicit_fallbacks() {
-        assert_eq!(Args::try_parse_from(["demo"]).unwrap().stage, Stage::Skin);
+        assert_eq!(Args::try_parse_from(["demo"]).unwrap().stage, Stage::Hair);
         for fallback in ["--raytracing", "--extended"] {
             assert!(Args::try_parse_from(["demo", fallback]).is_ok());
             assert!(Args::try_parse_from(["demo", fallback, "--stage", "skin"]).is_err());
