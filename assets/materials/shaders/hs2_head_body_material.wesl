@@ -8,6 +8,15 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+@if(ENVIRONMENT_MAP)
+import bevy_pbr::{
+    light_probe::environment_map::compute_radiances,
+    render::{
+        clustered_forward::ClusterableObjectIndexRanges,
+        mesh_view_bindings::view,
+        pbr_lighting::LayerLightingInput,
+    },
+};
 import bevy_render::color_operations::{hsv_to_rgb, rgb_to_hsv};
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 
@@ -37,10 +46,29 @@ struct BodyMaterialExtIndices {
 @group(constants::MATERIAL_BIND_GROUP) @binding(202) var<uniform> nylon_data: vec4f;
 }
 
-// Torso_ leg islands in hs2_body_greybox_mini_2.glb, rest pose in metres.
-// Absorption only: preserve the skin's scene-linear lighting and hue.
+@if(ENVIRONMENT_MAP)
+fn nylonSheen(p: vec3f, n: vec3f, v: vec3f, cos_view: f32) -> vec3f {
+  // Broaden the reflection along the leg. Projecting without normalizing the
+  // tangent makes the bend fade smoothly where the surface faces up.
+  let up = vec3f(0.0, 1.0, 0.0);
+  let along = up - n * dot(up, n);
+  let bent = normalize(n + 0.75 * along * dot(v, along));
+  let perceptual = 0.47;
+  let layer = LayerLightingInput(bent, reflect(-v, bent), saturate(dot(bent, v)),
+      perceptual, perceptual * perceptual);
+
+  // The demo uses the camera's environment map, with no local probes.
+  var ranges: ClusterableObjectIndexRanges;
+  let radiance = compute_radiances(layer, &ranges, p, true).radiance;
+  // A single soft band across the leg, fading out before the silhouette.
+  let across = dot(cross(up, n), v);
+  let band = exp(-3.5 * across * across) * smoothstep(0.1, 0.6, cos_view);
+  return radiance * view.exposure * (0.085 * band);
+}
+
+// Torso_ leg islands in hs2_body_greybox_mini_2.glb, with a 10x root scale.
 fn applyNylon(uv: vec2f, p: vec3f, n: vec3f, v: vec3f, lit: vec3f, params: vec4f) -> vec3f {
-  if params.x <= 0.0 || p.y >= 1.115 || uv.x >= 0.505 {
+  if params.x <= 0.0 || p.y * 0.1 >= 1.115 || uv.x >= 0.505 {
     return lit;
   }
 
@@ -48,7 +76,10 @@ fn applyNylon(uv: vec2f, p: vec3f, n: vec3f, v: vec3f, lit: vec3f, params: vec4f
   let optical_depth = select(0.20, 0.45, params.y == 8.0);
   let cos_view = saturate(dot(n, v));
   let transmission = exp(-optical_depth / max(cos_view, 0.05));
-  return lit * mix(1.0, transmission, saturate(params.x));
+  var nylon = lit * transmission;
+  @if(ENVIRONMENT_MAP)
+  nylon += params.z * nylonSheen(p, n, v, cos_view);
+  return mix(lit, nylon, saturate(params.x));
 }
 
 @fragment
@@ -91,8 +122,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
   @else
   let params = nylon_data;
 
-  // Undo the demo's root scale for the leg mask.
-  let shaded = applyNylon(in.uv, in.world_position.xyz * 0.1,
+  let shaded = applyNylon(in.uv, in.world_position.xyz,
       normalize(pbr_input.N), normalize(pbr_input.V), out.color.rgb, params);
   out.color = vec4f(shaded, out.color.a);
   out.color = main_pass_post_lighting_processing(pbr_input, out.color);
