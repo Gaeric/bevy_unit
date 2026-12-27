@@ -23,6 +23,8 @@ mod headless;
 mod mat_convert;
 mod portrait;
 mod raytracing;
+#[cfg(test)]
+mod realtime;
 mod sphere;
 
 #[cfg(feature = "dlss")]
