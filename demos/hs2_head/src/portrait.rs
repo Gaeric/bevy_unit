@@ -18,6 +18,7 @@ pub enum Stage {
     Hair,
     Eyes,
     Strands,
+    Deep,
 }
 
 #[derive(Resource)]

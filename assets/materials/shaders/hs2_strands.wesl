@@ -1,5 +1,6 @@
 // Opaque MSAA microribbons. Normals carry root-to-tip axes. Both vertices
 // share the centerline; the signed half-width is measured in 0.1 mm units.
+import super::hs2_depth::optical_depth;
 import bevy_pbr::render::{
     clustered_forward as clustering,
     forward_io::{FragmentOutput, Vertex, VertexOutput, decompress_vertex},
@@ -45,7 +46,7 @@ struct Fiber {
 
 // Longitudinal and azimuthal approximations to the surface reflection,
 // transmission and internal reflection paths of a dielectric cylinder.
-fn response(f: Fiber, v: vec3<f32>, l: vec3<f32>, radius: f32) -> vec3<f32> {
+fn response(f: Fiber, v: vec3<f32>, l: vec3<f32>, radius: f32, tau: f32) -> vec3<f32> {
     let sv = clamp(dot(f.axis, v), -1.0, 1.0);
     let sl = clamp(dot(f.axis, l), -1.0, 1.0);
     let cv = sqrt(max(0.0, 1.0 - sv * sv));
@@ -63,7 +64,8 @@ fn response(f: Fiber, v: vec3<f32>, l: vec3<f32>, radius: f32) -> vec3<f32> {
     let tint = sqrt(f.pigment);
     let diffuse = f.pigment * (0.10 + 0.17 * half_phi);
     let single = diffuse + vec3<f32>(r) + tint * (tt + 1.7 * trt);
-    return cl * single;
+    let ballistic = exp(-tau);
+    return cl * ballistic * single;
 }
 
 @fragment
@@ -90,7 +92,8 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         }
         if visibility > 0.0 {
             let l = (*light).direction_to_light;
-            direct += visibility * (*light).color.rgb * response(f, v, l, 0.0);
+            let tau = optical_depth(p, l, 1.7, 0.48);
+            direct += visibility * (*light).color.rgb * response(f, v, l, 0.0, tau);
         }
     }
     for (var i = ranges.first_point_light_index_offset; i < ranges.first_spot_light_index_offset; i++) {
@@ -102,7 +105,8 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         let photometry = (*light).color_inverse_square_range;
         let attenuation = lighting::getDistanceAttenuation(d2, photometry.w);
         let radius = saturate((*light).position_radius.w * inverseSqrt(d2));
-        direct += photometry.rgb * attenuation * response(f, v, l, radius);
+        let tau = optical_depth(p, l, min(1.7, sqrt(d2)), 0.48);
+        direct += photometry.rgb * attenuation * response(f, v, l, radius, tau);
     }
     let nv = max(dot(n, v), 0.001);
     let rough = 0.52;
