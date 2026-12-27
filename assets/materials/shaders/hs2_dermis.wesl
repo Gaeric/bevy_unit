@@ -1,6 +1,7 @@
 // Forward skin diffusion. Integrate incident light in millimetres on a
 // curved patch rather than filtering final pixels or blurring specular.
 import super::hs2_depth::{optical_depth, transport};
+import super::hs2_visibility::visibility;
 import bevy_pbr::render::{
     clustered_forward as clustering,
     forward_io::{FragmentOutput, VertexOutput},
@@ -9,8 +10,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, calculate_F0_dielectric, main_pass_post_lighting_processing},
     pbr_lighting as lighting,
-    shadows::{get_cascade_index, world_to_directional_light_local, fetch_directional_shadow, fetch_point_shadow},
-    shadow_sampling::sample_shadow_map_hardware
+    shadows::{get_cascade_index, fetch_directional_shadow, fetch_point_shadow},
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> profile: vec4<f32>;
@@ -22,20 +22,6 @@ import bevy_pbr::render::{
 fn outside(r: f32) -> vec3<f32> {
     let e = exp(-r / (3.0 * profile.xyz));
     return 0.25 * e * e * e + 0.75 * e;
-}
-
-fn visibility(id: u32, cascade: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
-    let light = &lights.directional_lights[id];
-    if (cascade >= (*light).num_cascades) {
-        return 1.0;
-    }
-    let bias = (*light).cascades[cascade].texel_size * (*light).shadow_normal_bias;
-    let pc = p + bias * n + (*light).shadow_depth_bias * (*light).direction_to_light;
-    let uvz = world_to_directional_light_local(id, cascade, vec4<f32>(pc, 1.0));
-    if (uvz.w == 0.0) {
-        return 1.0;
-    }
-    return sample_shadow_map_hardware(uvz.xy, uvz.z, i32((*light).depth_texture_base_index + cascade));
 }
 
 // Diffusion also filters the entry-side shadows. A single PCF sample here
