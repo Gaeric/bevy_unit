@@ -23,6 +23,12 @@ const STEP: f32 = 0.016;
 #[derive(Component)]
 pub struct Groom;
 
+#[derive(Resource)]
+pub struct Volume {
+    pub image: Handle<Image>,
+    pub transport: Vec4,
+}
+
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 struct Strands {
     #[texture(103, dimension = "3d")]
@@ -46,7 +52,7 @@ impl Material for Strands {
     }
 
     fn enable_shadows() -> bool {
-        // Self-shadowing uses the volume instead.
+        // Self-shadowing and shadowing on skin use the volume instead.
         false
     }
 
@@ -235,6 +241,10 @@ fn setup(
     }
     let image = images.add(extinction_image(density, size));
     let transport = ORIGIN.extend(if deep { 1.0 / STEP } else { 0.0 });
+    commands.insert_resource(Volume {
+        image: image.clone(),
+        transport,
+    });
     if let Some(mut materials) = materials {
         let indices: Vec<_> = bins.into_iter().flatten().collect();
         info!(

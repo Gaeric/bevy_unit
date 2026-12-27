@@ -31,6 +31,11 @@ struct Skin {
     #[texture(101)]
     #[sampler(102)]
     thickness: Handle<Image>,
+    #[texture(103, dimension = "3d")]
+    #[sampler(104)]
+    density: Handle<Image>,
+    #[uniform(105)]
+    transport: Vec4,
 }
 
 impl MaterialExtension for Skin {
@@ -129,7 +134,20 @@ pub fn specialize(
         let thickness = world.resource::<Thickness>().0.clone();
         // Burley diffusion distances in mm, and head-only cross-surface transport.
         let profile = Vec4::new(1.70, 0.62, 0.32, if label == "head" { 1.0 } else { 0.0 });
-        attach(world, entity, base, Skin { profile, thickness });
+        let volume = world.resource::<crate::groom::Volume>();
+        let density = volume.image.clone();
+        let transport = volume.transport;
+        attach(
+            world,
+            entity,
+            base,
+            Skin {
+                profile,
+                thickness,
+                density,
+                transport,
+            },
+        );
     } else if args.stage >= Stage::Hair
         && let Some(index) = hair_index(label)
     {

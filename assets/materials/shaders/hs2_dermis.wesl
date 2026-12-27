@@ -1,12 +1,15 @@
 // Forward skin diffusion. Integrate incident light in millimetres on a
 // curved patch rather than filtering final pixels or blurring specular.
+import super::hs2_depth::{optical_depth, transport};
 import bevy_pbr::render::{
+    clustered_forward as clustering,
     forward_io::{FragmentOutput, VertexOutput},
-    mesh_view_bindings::{lights, view},
-    mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
+    mesh_view_bindings::{lights, view, clustered_lights},
+    mesh_view_types::{DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-    shadows::{get_cascade_index, world_to_directional_light_local, fetch_directional_shadow},
+    pbr_functions::{apply_pbr_lighting, calculate_F0_dielectric, main_pass_post_lighting_processing},
+    pbr_lighting as lighting,
+    shadows::{get_cascade_index, world_to_directional_light_local, fetch_directional_shadow, fetch_point_shadow},
     shadow_sampling::sample_shadow_map_hardware
 };
 
@@ -94,6 +97,22 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let bounds = array<f32,4>(1.05, 2.95, 5.85, 13.0);
     let core = 1.0 - outside(0.24);
     var delta = vec3<f32>(0.0);
+    // Re-evaluate only direct terms which are actually behind hair. These
+    // skin materials are opaque dielectrics, with a single base layer.
+    let pr = skin.material.perceptual_roughness;
+    let nv = max(dot(skin.N, skin.V), 0.0001);
+    var surface: lighting::LightingInput;
+    surface.layers[lighting::LAYER_BASE] = lighting::LayerLightingInput(
+        skin.N, reflect(-skin.V, skin.N), nv, pr, lighting::perceptualRoughnessToRoughness(pr));
+    surface.P = p;
+    surface.V = skin.V;
+    surface.diffuse_color = skin.material.base_color.rgb;
+    surface.metallic = 0.0;
+    surface.F0_dielectric = calculate_F0_dielectric(skin.material.reflectance);
+    surface.F0_metallic = skin.material.base_color.rgb;
+    surface.F_ab = lighting::F_AB(pr, nv);
+    let absorption = vec3<f32>(0.62, 0.74, 0.82);
+    var blocked = vec3<f32>(0.0);
     for (var id = 0u; id < lights.n_directional_lights; id++) {
         let light = &lights.directional_lights[id];
         let l = (*light).direction_to_light;
@@ -143,9 +162,36 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             through = thin * incoming * exp(-path / vec3<f32>(5.0, 1.52, 0.81));
         }
         // Keep the direct GGX, environment lighting, and local point lights.
-        delta += (*light).color.rgb * (0.76 * (gathered - local) + 0.68 * through);
+        // Hair is absent from opaque shadow maps. Apply spectral attenuation
+        // to incoming diffuse light and unscattered visibility to the glint.
+        let tau = optical_depth(p, l, 1.7, 0.0);
+        let hair_t = exp(-tau * absorption);
+        let diffuse = 0.24 * local + 0.76 * gathered + 0.68 * through;
+        delta += (*light).color.rgb * (hair_t * diffuse - local);
+        if tau > 0.0 && center > 0.0 {
+            let spec = lighting::directional_light(id, &surface, false);
+            blocked += spec * center * skin.directional_shadow_factor * (1.0 - exp(-tau));
+        }
     }
-    let scattered = color.rgb + delta * skin.material.base_color.rgb * (view.exposure / 3.14159265);
+    if transport.w != 0.0 {
+        let cluster = clustering::view_fragment_cluster_index(in.position.xy, view_z, skin.is_orthographic);
+        let ranges = clustering::unpack_clusterable_object_index_ranges(cluster);
+        for (var i = ranges.first_point_light_index_offset; i < ranges.first_spot_light_index_offset; i++) {
+            let id = clustering::get_clusterable_object_id(i);
+            let light = &clustered_lights.data[id];
+            let d = (*light).position_radius.xyz - p;
+            let tau = optical_depth(p, normalize(d), min(1.7, length(d)), 0.0);
+            if tau > 0.0 {
+                var vis = 1.0;
+                if ((*light).flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+                    vis = fetch_point_shadow(id, skin.world_position, skin.world_normal, in.position.xy);
+                }
+                let incident = lighting::point_light(id, &surface, true, true);
+                blocked += incident * vis * (1.0 - exp(-tau * absorption));
+            }
+        }
+    }
+    let scattered = color.rgb + view.exposure * (delta * skin.material.base_color.rgb / 3.14159265 - blocked);
     color = vec4<f32>(max(vec3<f32>(0.0), scattered), color.a);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(skin, color);
