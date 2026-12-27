@@ -7,18 +7,24 @@ use bevy::{
     render::{
         ExtractSchedule, MainWorld, RenderApp,
         camera::TemporalJitter,
-        render_resource::{CachedPipelineState, PipelineCache, TextureFormat},
+        render_resource::{CachedPipelineState, PipelineCache, PollType, TextureFormat},
+        renderer::RenderDevice,
         view::screenshot::{Screenshot, ScreenshotCaptured},
     },
     window::ExitCondition,
     winit::WinitPlugin,
     world_serialization::WorldInstanceReady,
 };
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use crate::{Args, StudioKey, bake::InitialBake, key_transform};
 
-pub struct HeadlessPlugin;
+pub struct HeadlessPlugin {
+    pub benchmark: bool,
+}
 
 impl Plugin for HeadlessPlugin {
     fn build(&self, app: &mut App) {
@@ -35,9 +41,11 @@ impl Plugin for HeadlessPlugin {
                 })
                 .disable::<WinitPlugin>(),
         )
-        .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
-            1.0 / 60.0,
-        )))
+        .add_plugins(ScheduleRunnerPlugin::run_loop(if self.benchmark {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64(1.0 / 60.0)
+        }))
         .init_resource::<Capture>()
         .add_observer(setup_target)
         .add_observer(|_: On<WorldInstanceReady>, mut capture: ResMut<Capture>| {
@@ -53,7 +61,9 @@ impl Plugin for HeadlessPlugin {
 struct Capture {
     scene_ready: bool,
     pipelines_ready: bool,
-    ready_frames: u8,
+    ready_frames: u32,
+    measured: u32,
+    last_completion: Option<Instant>,
     requested: u32,
     received: u32,
     linear_sum: Vec<f32>,
@@ -79,10 +89,31 @@ fn setup_target(
     }
 }
 
-fn report_pipelines(cache: Res<PipelineCache>, mut world: ResMut<MainWorld>) {
-    world.resource_mut::<Capture>().pipelines_ready = cache
+fn report_pipelines(
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    mut world: ResMut<MainWorld>,
+) {
+    let count = world.resource::<Args>().bench_frames;
+    let mut capture = world.resource_mut::<Capture>();
+    capture.pipelines_ready = cache
         .pipelines()
         .all(|p| matches!(p.state, CachedPipelineState::Ok(_)));
+    // Extract runs after the preceding render submission. Synchronize only
+    // for explicit benchmarks, and never include a screenshot or a pipeline stall.
+    if capture.measured < count && capture.pipelines_ready && capture.ready_frames >= 6 {
+        device
+            .poll(PollType::wait_indefinitely())
+            .expect("benchmark GPU sync");
+        let now = Instant::now();
+        if let Some(last) = capture.last_completion.replace(now) {
+            capture.measured += 1;
+            let ms = now.duration_since(last).as_secs_f64() * 1000.0;
+            info!("Bench frame {}/{} wall_ms={ms:.3}", capture.measured, count);
+        }
+    } else {
+        capture.last_completion = None;
+    }
 }
 
 impl Capture {
@@ -134,7 +165,7 @@ fn capture_when_ready(
         } else {
             180.0 + 10.0 * capture.received as f32
         };
-    if time.elapsed_secs() > budget {
+    if time.elapsed_secs() > budget + 60.0 * capture.measured as f32 {
         error!(
             "Capture timeout: scene={}, pending bakes={}, pipelines={}, requested={}, received={}",
             capture.scene_ready,
@@ -166,7 +197,7 @@ fn capture_when_ready(
             return;
         }
     }
-    if capture.should_request(ready, samples) {
+    if capture.should_request(ready, samples) && capture.measured >= args.bench_frames {
         if samples > 1 {
             let (offset, disk) = sample_offsets(capture.requested, samples);
             commands.entity(entity).insert(TemporalJitter { offset });

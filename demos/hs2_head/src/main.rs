@@ -111,6 +111,10 @@ struct Args {
     #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=64),
           conflicts_with_all = ["orbit", "raytracing"])]
     samples: u32,
+    /// Measure synchronized, warmed up headless frames before taking a screenshot.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=10000),
+          conflicts_with_all = ["orbit", "raytracing"])]
+    bench_frames: u32,
     /// Headless image path (default: demos/hs2_head/output/00000.png).
     #[arg(long)]
     output: Option<PathBuf>,
@@ -145,7 +149,9 @@ fn main() {
     if args.orbit {
         app.add_plugins(OrbitCameraPlugin);
     } else {
-        app.add_plugins(HeadlessPlugin);
+        app.add_plugins(HeadlessPlugin {
+            benchmark: args.bench_frames > 0,
+        });
     }
 
     if args.light {
