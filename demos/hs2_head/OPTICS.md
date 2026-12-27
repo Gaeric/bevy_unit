@@ -1,5 +1,7 @@
 # HS2 人物光照与分阶段验证
 
+本文记录第二轮。当前默认前向渲染已启用[第三轮独立发丝与体积透射](GROOM.md)。第二轮的发片与角膜效果可以通过 `--stage eyes` 复现。
+
 本轮以 [第一轮的烘焙 PBR](PORTRAIT.md) 为基线。每组前后保持同一模型来源、相机、灯光、AgX 曝光和采样序列。发帽的几何调整仅在毛发阶段启用。原始 GLB 和源贴图保持不变。
 
 ## 快速复验
@@ -9,7 +11,7 @@
 ```sh
 cargo run -p hs2_head -- --stage baseline --view ear --backlight --width 1040 --height 880 --samples 8 --output before.png
 cargo run -p hs2_head -- --stage skin --view ear --backlight --width 1040 --height 880 --samples 8 --output after.png
-cargo run -p hs2_head -- --view portrait --width 1080 --height 1280 --samples 12 --output final.png
+cargo run -p hs2_head -- --stage eyes --view portrait --width 1080 --height 1280 --samples 12 --output final.png
 cargo test -p hs2_head
 ```
 
@@ -25,7 +27,7 @@ python tools/bake_thickness.py --check
 | `--stage baseline` | 第一轮的烘焙标准材质 | 检查灯光和对照起点 |
 | `--stage skin` | 头部和身体表面扩散，头部薄处透射 | 肖像与侧逆光耳廓 |
 | `--stage hair` | 头发多波瓣反射和透射，发帽调整 | 肖像与侧面发束 |
-| `--stage eyes`（默认） | 湿润角膜、折射虹膜、睑缘遮蔽 | 肖像、正视眼睛、42° 斜侧特写 |
+| `--stage eyes` | 湿润角膜、折射虹膜、睑缘遮蔽 | 肖像、正视眼睛、42° 斜侧特写 |
 
 保留原烘焙的 StandardMaterial 作为基础。每个扩展共享原先的烘焙贴图，R 键重烘仍写入同一批纹理。只有前向光栅材质使用下列扩展。`--raytracing` 保留标准材质路径，`--extended` 保留早期移植路径。显式阶段参数与这两个选项互斥。静帧采样仅用于无窗口前向出图。
 

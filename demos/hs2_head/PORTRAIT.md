@@ -1,6 +1,6 @@
 # HS2 人物渲染与验证
 
-本文记录第一轮烘焙材质基线。当前默认前向渲染还包含皮肤扩散、发丝光照和角膜折射。详见[第二轮分阶段验证](OPTICS.md)。使用 `--stage baseline` 可单独查看这一轮的材质。
+本文记录第一轮烘焙材质基线。当前默认前向渲染还包含[第二轮人物光照](OPTICS.md)和[第三轮独立发丝](GROOM.md)。使用 `--stage baseline` 可单独查看第一轮材质。
 
 ## 运行
 
@@ -8,8 +8,8 @@
 若使用独立源码包，先进入 `demos/hs2_head` 再执行 Cargo 命令，脚本路径改成 `tools/verify_portraits.py`。
 
 ```sh
-cargo run -p hs2_head -- --view portrait --width 1080 --height 1280 --samples 12 --output portrait.png
-cargo run -p hs2_head -- --view eyes --width 1280 --height 640 --output eyes.png
+cargo run -p hs2_head -- --stage baseline --view portrait --width 1080 --height 1280 --samples 12 --output portrait.png
+cargo run -p hs2_head -- --stage baseline --view eyes --width 1280 --height 640 --output eyes.png
 cargo test -p hs2_head
 python demos/hs2_head/tools/verify_portraits.py
 ```
