@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 mod bake;
 mod camera;
 mod ext_mat;
+#[cfg(test)]
+mod groom;
 mod headless;
 mod mat_convert;
 mod portrait;
