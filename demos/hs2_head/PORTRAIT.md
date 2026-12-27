@@ -1,6 +1,6 @@
 # HS2 人物渲染与验证
 
-本文记录第一轮烘焙材质基线。当前默认前向渲染还包含[第二轮人物光照](OPTICS.md)和[第三轮独立发丝](GROOM.md)。使用 `--stage baseline` 可单独查看第一轮材质。
+本文记录第一轮烘焙材质基线。当前默认前向渲染包含[第二轮人物光照](OPTICS.md)和[第四轮轻量毛发](REALTIME.md)。`--stage groom` 切换为[第三轮独立发丝](GROOM.md)，`--stage baseline` 可单独查看第一轮材质。
 
 ## 运行
 

@@ -25,10 +25,16 @@ VISIBLE = {"eye", "eyeshadow", "eyelash", "body", "head", "hair_003"}
 def validate(path, stage, width, height, samples):
     log = path.with_suffix(".log").read_text()
     expected = RECIPES if stage == "eyes" else VISIBLE
+    if stage == "realtime":
+        expected = VISIBLE - {"hair_003"}
     baked = re.findall(r"(\w+) bake complete \(v0\)", log)
     if sorted(baked) != sorted(expected) or " ERROR " in log or "Saved " not in log:
         raise ValueError(f"{path}: missing bakes or pipeline failure")
-    if stage != "eyes":
+    if stage == "realtime":
+        if ("Realtime hair: 15589 vertices, 23856 triangles, 7227020 payload bytes" not in log
+                or "extinction field" in log):
+            raise ValueError(f"{path}: unexpected mesh or volume")
+    elif stage != "eyes":
         grid = "[1, 1, 1]" if stage == "strands" else "[144, 304, 256]"
         expected = f"33168 strands, 932940 segments, {grid} extinction field, stage {stage.title()}"
         if expected not in log:
