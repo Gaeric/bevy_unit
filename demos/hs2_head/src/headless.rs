@@ -87,7 +87,9 @@ fn report_pipelines(cache: Res<PipelineCache>, mut world: ResMut<MainWorld>) {
 
 impl Capture {
     fn should_request(&mut self, assets_ready: bool, samples: u32) -> bool {
-        if self.requested >= samples || self.requested - self.received >= 2 {
+        // Let readbacks overlap the following draws. Keep large target
+        // staging buffers bounded even when rendering 64 samples.
+        if self.requested >= samples || self.requested - self.received >= 4 {
             return false;
         }
         if !(self.scene_ready && self.pipelines_ready && assets_ready) {
@@ -119,12 +121,20 @@ fn capture_when_ready(
     camera: Single<(Entity, &RenderTarget, Option<&EnvironmentMapLight>), With<Camera3d>>,
     mut key: Query<&mut Transform, With<StudioKey>>,
     pending: Query<Entity, With<InitialBake>>,
+    mut groom: Query<&mut Visibility, With<crate::groom::Groom>>,
     thickness: Option<Res<crate::portrait::Thickness>>,
     server: Res<AssetServer>,
     time: Res<Time<Real>>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    if time.elapsed_secs() > 180.0 + 10.0 * capture.received as f32 {
+    // The software Vulkan path can spend seconds drawing a million segments.
+    let budget =
+        if args.stage >= crate::portrait::Stage::Strands && !args.raytracing && !args.extended {
+            480.0 + 70.0 * capture.received as f32
+        } else {
+            180.0 + 10.0 * capture.received as f32
+        };
+    if time.elapsed_secs() > budget {
         error!(
             "Capture timeout: scene={}, pending bakes={}, pipelines={}, requested={}, received={}",
             capture.scene_ready,
@@ -143,7 +153,20 @@ fn capture_when_ready(
     // DLSS and Solari maintain their own temporal histories.
     let samples = if args.raytracing { 1 } else { args.samples };
     let thickness_ready = thickness.is_none_or(|map| server.is_loaded(&map.0));
-    if capture.should_request(pending.is_empty() && maps_ready && thickness_ready, samples) {
+    let ready = pending.is_empty() && maps_ready && thickness_ready;
+    // Avoid drawing a million segments during asynchronous texture bakes or
+    // while draining the last readbacks. Reveal before counting warmup frames
+    // so late material specialization still participates in the pipeline gate.
+    if let Ok(mut visibility) = groom.single_mut() {
+        if capture.requested >= samples {
+            visibility.set_if_neq(Visibility::Hidden);
+        } else if capture.scene_ready && ready && *visibility == Visibility::Hidden {
+            *visibility = Visibility::Inherited;
+            capture.ready_frames = 0;
+            return;
+        }
+    }
+    if capture.should_request(ready, samples) {
         if samples > 1 {
             let (offset, disk) = sample_offsets(capture.requested, samples);
             commands.entity(entity).insert(TemporalJitter { offset });
@@ -213,7 +236,7 @@ fn save_frame(
         Ok(true)
     };
     match save() {
-        Ok(false) => return,
+        Ok(false) => (),
         Err(err) => {
             error!("Cannot save {}: {err}", path.display());
             exit.write(AppExit::error());

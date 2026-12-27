@@ -17,6 +17,7 @@ pub enum Stage {
     Skin,
     Hair,
     Eyes,
+    Strands,
 }
 
 #[derive(Resource)]
@@ -63,6 +64,7 @@ impl MaterialExtension for Cornea {
 
 pub fn install(app: &mut App, stage: Stage) {
     if stage >= Stage::Skin {
+        crate::groom::install(app, stage);
         app.add_plugins(MaterialPlugin::<ExtendedMaterial<StandardMaterial, Skin>>::default());
         let map = app
             .world()
@@ -96,6 +98,13 @@ fn attach<T: MaterialExtension>(
         .entity_mut(entity)
         .remove::<MeshMaterial3d<StandardMaterial>>()
         .insert(MeshMaterial3d(handle));
+}
+
+pub fn replaced(args: &Args, label: &str) -> bool {
+    !args.raytracing
+        && !args.extended
+        && args.stage >= Stage::Strands
+        && hair_index(label).is_some_and(|i| i != 3)
 }
 
 pub fn specialize(
@@ -234,6 +243,24 @@ mod tests {
         }
         assert_eq!(hair_index("hair_007"), None);
         assert_eq!(hair_index("eye"), None);
+    }
+
+    #[test]
+    fn only_groom_replaces_cards_and_keeps_the_tie() {
+        let args = Args::try_parse_from(["demo", "--stage", "strands"]).unwrap();
+        assert!(replaced(&args, "hair"));
+        assert!(replaced(&args, "hair_006"));
+        for label in ["eye", "hair_003", "body"] {
+            assert!(!replaced(&args, label));
+        }
+        for option in [
+            vec!["--raytracing"],
+            vec!["--extended"],
+            vec!["--stage", "eyes"],
+        ] {
+            let args = Args::try_parse_from(std::iter::once("demo").chain(option)).unwrap();
+            assert!(!replaced(&args, "hair_005"));
+        }
     }
 
     #[test]

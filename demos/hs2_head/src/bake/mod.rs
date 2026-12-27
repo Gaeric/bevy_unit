@@ -216,6 +216,11 @@ where
     R: MaterialBaker,
 {
     fn apply(&self, entity: Entity, base: &StandardMaterial, world: &mut World) {
+        // Once replaced, a hair card needs neither a material nor a bake.
+        if crate::portrait::replaced(world.resource::<crate::Args>(), R::LABEL) {
+            world.entity_mut(entity).insert(Visibility::Hidden);
+            return;
+        }
         let asset_server = world.resource::<AssetServer>().clone();
 
         let (recipe_mat, baked) = world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
@@ -641,7 +646,7 @@ fn compute<R: BakeRecipe>(
             1,
         );
 
-        progress.last_baked.insert(entity.clone(), instance.version);
+        progress.last_baked.insert(*entity, instance.version);
 
         signals.instances.push(BakeInstance {
             entity: *entity,
