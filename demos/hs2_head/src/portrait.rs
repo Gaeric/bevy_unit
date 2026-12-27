@@ -17,6 +17,7 @@ pub enum Stage {
     Skin,
     Hair,
     Eyes,
+    Realtime,
     Strands,
     Deep,
     Groom,
@@ -84,7 +85,9 @@ pub fn install(app: &mut App, stage: Stage) {
             .load("materials/skin_thickness.png");
         app.insert_resource(Thickness(map));
     }
-    if stage >= Stage::Hair {
+    if stage == Stage::Realtime {
+        crate::realtime::install(app);
+    } else if stage >= Stage::Hair {
         app.add_plugins(MaterialPlugin::<ExtendedMaterial<StandardMaterial, Fiber>>::default());
     }
     if stage >= Stage::Eyes {
@@ -110,8 +113,9 @@ fn attach<T: MaterialExtension>(
 pub fn replaced(args: &Args, label: &str) -> bool {
     !args.raytracing
         && !args.extended
-        && args.stage >= Stage::Strands
-        && hair_index(label).is_some_and(|i| i != 3)
+        && hair_index(label).is_some_and(|i| {
+            args.stage == Stage::Realtime || (args.stage >= Stage::Strands && i != 3)
+        })
 }
 
 pub fn specialize(
@@ -266,8 +270,8 @@ mod tests {
     }
 
     #[test]
-    fn only_groom_replaces_cards_and_keeps_the_tie() {
-        let args = Args::try_parse_from(["demo"]).unwrap();
+    fn groom_replaces_cards_and_keeps_the_tie() {
+        let args = Args::try_parse_from(["demo", "--stage", "groom"]).unwrap();
         assert!(replaced(&args, "hair"));
         assert!(replaced(&args, "hair_006"));
         for label in ["eye", "hair_003", "body"] {
@@ -285,7 +289,15 @@ mod tests {
 
     #[test]
     fn forward_defaults_and_explicit_fallbacks() {
-        assert_eq!(Args::try_parse_from(["demo"]).unwrap().stage, Stage::Groom);
+        let args = Args::try_parse_from(["demo"]).unwrap();
+        assert_eq!(args.stage, Stage::Realtime);
+        assert!(replaced(&args, "hair"));
+        for i in 1..=6 {
+            assert!(replaced(&args, &format!("hair_{i:03}")));
+        }
+        for label in ["eye", "head", "body", "hair_007"] {
+            assert!(!replaced(&args, label));
+        }
         for fallback in ["--raytracing", "--extended"] {
             assert!(Args::try_parse_from(["demo", fallback]).is_ok());
             assert!(Args::try_parse_from(["demo", fallback, "--stage", "skin"]).is_err());

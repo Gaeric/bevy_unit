@@ -68,10 +68,21 @@ impl Material for Strands {
 }
 
 pub fn install(app: &mut App, stage: Stage) {
-    if stage >= Stage::Strands {
-        app.add_plugins(MaterialPlugin::<Strands>::default());
+    if stage < Stage::Strands {
+        // Skin shares a layout with the volume presets. A zero transport scale
+        // returns before any texture fetch and needs only a one-byte binding.
+        let image = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(extinction_image(vec![0.0], UVec3::ONE));
+        app.insert_resource(Volume {
+            image,
+            transport: Vec4::ZERO,
+        });
+        return;
     }
-    app.add_systems(PostStartup, setup);
+    app.add_plugins(MaterialPlugin::<Strands>::default())
+        .add_systems(PostStartup, setup);
 }
 
 // Each group has fixed samples per curve, stored root-first at 10 µm resolution.

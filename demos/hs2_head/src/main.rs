@@ -23,7 +23,6 @@ mod headless;
 mod mat_convert;
 mod portrait;
 mod raytracing;
-#[cfg(test)]
 mod realtime;
 mod sphere;
 
@@ -75,8 +74,8 @@ struct Args {
     /// Low fill and a grazing rear light for the transmission test.
     #[arg(long, conflicts_with_all = ["light", "flat"])]
     backlight: bool,
-    /// Cumulative forward material stages. Baseline uses the baked PBR maps.
-    #[arg(long, value_enum, default_value = "groom", conflicts_with_all = ["extended", "raytracing"])]
+    /// Forward shading preset. Realtime uses the compact mesh, groom the full curves.
+    #[arg(long, value_enum, default_value = "realtime", conflicts_with_all = ["extended", "raytracing"])]
     stage: portrait::Stage,
     #[arg(short = 'r', long, conflicts_with = "extended")]
     raytracing: bool,

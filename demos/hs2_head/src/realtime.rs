@@ -3,10 +3,35 @@ use bevy::{
     asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     mesh::{Indices, PrimitiveTopology},
+    pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
+    shader::ShaderRef,
 };
 use std::path::Path;
+
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+struct Bundle {
+    #[texture(100)]
+    #[sampler(101)]
+    detail: Handle<Image>,
+    #[texture(102)]
+    #[sampler(103)]
+    transfer: Handle<Image>,
+}
+
+impl MaterialExtension for Bundle {
+    fn fragment_shader() -> ShaderRef {
+        "materials/shaders/hs2_realtime.wesl".into()
+    }
+}
+
+type Hair = ExtendedMaterial<StandardMaterial, Bundle>;
+
+pub fn install(app: &mut App) {
+    app.add_plugins(MaterialPlugin::<Hair>::default())
+        .add_systems(PostStartup, setup);
+}
 
 fn texture(
     data: &mut &[u8],
@@ -138,6 +163,40 @@ fn decode(data: &[u8]) -> Option<(Mesh, [Image; 4])> {
 fn read_asset() -> Vec<u8> {
     let path = Path::new(&crate::shared_assets_path()).join("materials/hs2_realtime.bin");
     std::fs::read(path).expect("Missing hs2_realtime.bin. Run tools/build_realtime.py")
+}
+
+fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<Hair>>,
+) {
+    let data = read_asset();
+    let (mesh, [atlas, detail, transfer, _]) = decode(&data).expect("Invalid hs2_realtime.bin");
+    info!(
+        "Realtime hair: {} vertices, {} triangles, {} payload bytes",
+        mesh.count_vertices(),
+        mesh.indices().map_or(0, |i| i.len() / 3),
+        data.len() - 16
+    );
+    let material = Hair {
+        base: StandardMaterial {
+            base_color_texture: Some(images.add(atlas)),
+            alpha_mode: AlphaMode::AlphaToCoverage,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        },
+        extension: Bundle {
+            detail: images.add(detail),
+            transfer: images.add(transfer),
+        },
+    };
+    commands.spawn((
+        Name::new("HS2 realtime hair"),
+        Mesh3d(meshes.add(mesh)),
+        MeshMaterial3d(materials.add(material)),
+    ));
 }
 
 #[cfg(test)]
