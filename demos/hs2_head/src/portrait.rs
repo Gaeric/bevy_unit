@@ -38,6 +38,8 @@ struct Skin {
     density: Handle<Image>,
     #[uniform(105)]
     transport: Vec4,
+    #[texture(106)]
+    contact: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for Skin {
@@ -138,7 +140,16 @@ pub fn specialize(
     if matches!(label, "head" | "body") {
         let thickness = world.resource::<Thickness>().0.clone();
         // Burley diffusion distances in mm, and head-only cross-surface transport.
-        let profile = Vec4::new(1.70, 0.62, 0.32, if label == "head" { 1.0 } else { 0.0 });
+        let contact = world
+            .get_resource::<crate::realtime::Contact>()
+            .map(|c| c.0.clone());
+        // W encodes torso (0), head (1), or head with static hair contact (-1).
+        let receiver = match (label, contact.is_some()) {
+            ("head", true) => -1.0,
+            ("head", false) => 1.0,
+            _ => 0.0,
+        };
+        let profile = Vec4::new(1.70, 0.62, 0.32, receiver);
         let volume = world.resource::<crate::groom::Volume>();
         let density = volume.image.clone();
         let transport = volume.transport;
@@ -151,6 +162,7 @@ pub fn specialize(
                 thickness,
                 density,
                 transport,
+                contact,
             },
         );
     } else if args.stage >= Stage::Hair

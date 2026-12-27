@@ -16,6 +16,7 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> profile: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var thickness_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var thickness_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var contact_map: texture_2d<f32>;
 
 // The integrated radial mass outside r for normalized Burley diffusion.
 // Multiplication by the polar Jacobian cancels the 1/r singularity.
@@ -58,12 +59,20 @@ fn surface_diffuse(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, pr: f32) -> f32 {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     var skin = pbr_input_from_standard_material(in, front);
+    // Short-range hair occlusion attenuates indirect lighting and a fraction
+    // of the broad studio fill. The head and body share the same material.
+    var contact = 0.0;
+    if profile.w < 0.0 {
+        contact = textureSampleLevel(contact_map, thickness_sampler, in.uv, 0.0).r;
+        skin.diffuse_occlusion *= 1.0 - 0.56 * contact;
+        skin.specular_occlusion *= 1.0 - 0.72 * contact;
+    }
     var color = apply_pbr_lighting(skin);
     let p = skin.world_position.xyz;
     let n = normalize(skin.world_normal);
     let view_z = (view.view_from_world * skin.world_position).z;
     let thickness = max(1.0, 32.0 * textureSample(thickness_map, thickness_sampler, in.uv).r);
-    let thin = profile.w * (1.0 - smoothstep(23.0, 32.0, thickness));
+    let thin = abs(profile.w) * (1.0 - smoothstep(23.0, 32.0, thickness));
 
     // Solve for the shape operator in the local tangent frame. Limit the
     // slope at silhouettes or degenerate triangles to avoid folding the patch.
@@ -148,7 +157,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             through = thin * incoming * exp(-path / vec3<f32>(5.0, 1.52, 0.81));
         }
         // Keep the direct GGX, environment lighting, and local point lights.
-        // Hair is absent from opaque shadow maps. Apply spectral attenuation
+        // Full strands are absent from opaque shadow maps. Apply spectral attenuation
         // to incoming diffuse light and unscattered visibility to the glint.
         let tau = optical_depth(p, l, 1.7, 0.0);
         let hair_t = exp(-tau * absorption);
@@ -178,7 +187,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         }
     }
     let scattered = color.rgb + view.exposure * (delta * skin.material.base_color.rgb / 3.14159265 - blocked);
-    color = vec4<f32>(max(vec3<f32>(0.0), scattered), color.a);
+    color = vec4<f32>(max(vec3<f32>(0.0), scattered * (1.0 - 0.41 * contact)), color.a);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(skin, color);
     return out;

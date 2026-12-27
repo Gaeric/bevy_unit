@@ -28,6 +28,9 @@ impl MaterialExtension for Bundle {
 
 type Hair = ExtendedMaterial<StandardMaterial, Bundle>;
 
+#[derive(Resource)]
+pub struct Contact(pub Handle<Image>);
+
 pub fn install(app: &mut App) {
     app.add_plugins(MaterialPlugin::<Hair>::default())
         .add_systems(PostStartup, setup);
@@ -172,7 +175,9 @@ fn setup(
     mut materials: ResMut<Assets<Hair>>,
 ) {
     let data = read_asset();
-    let (mesh, [atlas, detail, transfer, _]) = decode(&data).expect("Invalid hs2_realtime.bin");
+    let (mesh, [atlas, detail, transfer, contact]) =
+        decode(&data).expect("Invalid hs2_realtime.bin");
+    commands.insert_resource(Contact(images.add(contact)));
     info!(
         "Realtime hair: {} vertices, {} triangles, {} payload bytes",
         mesh.count_vertices(),
