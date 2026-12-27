@@ -19,6 +19,7 @@ pub enum Stage {
     Eyes,
     Strands,
     Deep,
+    Groom,
 }
 
 #[derive(Resource)]
@@ -266,7 +267,7 @@ mod tests {
 
     #[test]
     fn only_groom_replaces_cards_and_keeps_the_tie() {
-        let args = Args::try_parse_from(["demo", "--stage", "strands"]).unwrap();
+        let args = Args::try_parse_from(["demo"]).unwrap();
         assert!(replaced(&args, "hair"));
         assert!(replaced(&args, "hair_006"));
         for label in ["eye", "hair_003", "body"] {
@@ -284,7 +285,7 @@ mod tests {
 
     #[test]
     fn forward_defaults_and_explicit_fallbacks() {
-        assert_eq!(Args::try_parse_from(["demo"]).unwrap().stage, Stage::Eyes);
+        assert_eq!(Args::try_parse_from(["demo"]).unwrap().stage, Stage::Groom);
         for fallback in ["--raytracing", "--extended"] {
             assert!(Args::try_parse_from(["demo", fallback]).is_ok());
             assert!(Args::try_parse_from(["demo", fallback, "--stage", "skin"]).is_err());

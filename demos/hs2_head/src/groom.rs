@@ -261,9 +261,14 @@ fn setup(
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, widths)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, variation)
         .with_inserted_indices(Indices::U32(indices));
+        // Sign selects multiple scattering, magnitude is inverse voxel size.
+        let mut params = transport;
+        if args.stage == Stage::Groom {
+            params.w = -params.w;
+        }
         let material = materials.add(Strands {
             density: image,
-            transport,
+            transport: params,
         });
         commands.spawn((
             Name::new("HS2 strands"),

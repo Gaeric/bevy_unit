@@ -27,7 +27,7 @@ def check(view, directory, command):
     image_path = directory / f"{view}.png"
     log_path = directory / f"{view}.log"
     args = [
-        *command, "--view", view, "--width", str(width), "--height", str(height),
+        *command, "--stage", "baseline", "--view", view, "--width", str(width), "--height", str(height),
         "--samples", str(samples), "--output", str(image_path),
     ]
     print(" ".join(args), flush=True)

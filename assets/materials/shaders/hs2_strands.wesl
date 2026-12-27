@@ -1,6 +1,6 @@
 // Opaque MSAA microribbons. Normals carry root-to-tip axes. Both vertices
 // share the centerline; the signed half-width is measured in 0.1 mm units.
-import super::hs2_depth::optical_depth;
+import super::hs2_depth::{optical_depth, transport};
 import bevy_pbr::render::{
     clustered_forward as clustering,
     forward_io::{FragmentOutput, Vertex, VertexOutput, decompress_vertex},
@@ -65,7 +65,20 @@ fn response(f: Fiber, v: vec3<f32>, l: vec3<f32>, radius: f32, tau: f32) -> vec3
     let diffuse = f.pigment * (0.10 + 0.17 * half_phi);
     let single = diffuse + vec3<f32>(r) + tint * (tt + 1.7 * trt);
     let ballistic = exp(-tau);
-    return cl * ballistic * single;
+    var sum = ballistic * single;
+    if transport.w < 0.0 {
+        // The number of intervening fibers is Poisson with mean tau.
+        // Each forward event transmits a pigment-dependent fraction a.
+        // Sum the entire series, separating one encounter from 2..infinity.
+        let a = clamp(0.21 + 0.96 * tint, vec3<f32>(0.0), vec3<f32>(0.84));
+        let once = ballistic * tau * a;
+        let many = max(exp(-tau * (1.0 - a)) - ballistic - once, vec3<f32>(0.0));
+        let spread = sqrt(sigma * sigma + 0.045);
+        let wide = 0.21 * fresnel * half_phi * gaussian(theta + 2.0 * f.tilt, spread);
+        let back = 0.125 * tint * (0.65 + 0.35 * half_phi);
+        sum += once * (diffuse + wide + back) + many * (diffuse + 1.45 * back);
+    }
+    return cl * sum;
 }
 
 @fragment
