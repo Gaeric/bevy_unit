@@ -57,6 +57,10 @@ impl Plugin for HeadlessPlugin {
     }
 }
 
+// Readbacks can finish out of order. The request, not the callback, owns the tick.
+#[derive(Component)]
+struct FrameTick(u32);
+
 #[derive(Resource, Default)]
 struct Capture {
     scene_ready: bool,
@@ -152,6 +156,7 @@ fn capture_when_ready(
     camera: Single<(Entity, &RenderTarget, Option<&EnvironmentMapLight>), With<Camera3d>>,
     mut key: Query<&mut Transform, With<StudioKey>>,
     pending: Query<Entity, With<InitialBake>>,
+    turn: Option<ResMut<crate::realtime::TurnTick>>,
     mut groom: Query<&mut Visibility, With<crate::groom::Groom>>,
     thickness: Option<Res<crate::portrait::Thickness>>,
     server: Res<AssetServer>,
@@ -197,6 +202,17 @@ fn capture_when_ready(
             return;
         }
     }
+    if let (Some(start), Some(end), Some(mut tick)) = (args.turn_tick, args.turn_end, turn) {
+        if capture.should_request(ready, end - start + 1) {
+            tick.0 = start + capture.requested;
+            capture.requested += 1;
+            info!("Requesting turn tick {}", tick.0);
+            commands
+                .spawn((Screenshot(target.clone()), FrameTick(tick.0)))
+                .observe(save_frame);
+        }
+        return;
+    }
     if capture.should_request(ready, samples) && capture.measured >= args.bench_frames {
         if samples > 1 {
             let (offset, disk) = sample_offsets(capture.requested, samples);
@@ -217,12 +233,23 @@ fn save_frame(
     event: On<ScreenshotCaptured>,
     args: Res<Args>,
     mut capture: ResMut<Capture>,
+    frames: Query<&FrameTick>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    let path = args
+    let mut path = args
         .output
         .clone()
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("output/00000.png"));
+    let mut total_frames = 1;
+    if let (Some(start), Some(end)) = (args.turn_tick, args.turn_end) {
+        let Ok(frame) = frames.get(event.entity) else {
+            error!("Missing tick on turn readback");
+            exit.write(AppExit::error());
+            return;
+        };
+        path.push(format!("{:04}.png", frame.0));
+        total_frames = end - start + 1;
+    }
     let mut save = || -> Result<bool, Box<dyn std::error::Error>> {
         let mut rgb = event.image.clone().try_into_dynamic()?.to_rgb8();
         let samples = if args.raytracing { 1 } else { args.samples };
@@ -274,7 +301,9 @@ fn save_frame(
         }
         Ok(true) => {
             info!("Saved {}", path.display());
-            exit.write(AppExit::Success);
+            if capture.received >= total_frames {
+                exit.write(AppExit::Success);
+            }
         }
     }
 }

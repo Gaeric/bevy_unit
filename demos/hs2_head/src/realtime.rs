@@ -1,4 +1,4 @@
-//! Static, atlas-backed hair. All strand selection and fitting happen offline.
+//! Atlas-backed hair. Optional CPU ponytail replay for motion and capture tests.
 use bevy::{
     asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
@@ -9,6 +9,8 @@ use bevy::{
     shader::ShaderRef,
 };
 use std::path::Path;
+
+mod tail;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 struct Bundle {
@@ -31,9 +33,65 @@ type Hair = ExtendedMaterial<StandardMaterial, Bundle>;
 #[derive(Resource)]
 pub struct Contact(pub Handle<Image>);
 
+#[derive(Resource, Default)]
+pub(crate) struct TurnTick(pub u32);
+
 pub fn install(app: &mut App) {
     app.add_plugins(MaterialPlugin::<Hair>::default())
-        .add_systems(PostStartup, setup);
+        .add_systems(PostStartup, setup)
+        .add_systems(
+            PostUpdate,
+            update_turn
+                .before(bevy::transform::TransformSystems::Propagate)
+                .run_if(resource_exists::<TurnTick>),
+        );
+}
+
+fn update_turn(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    args: Res<crate::Args>,
+    mut elapsed: Local<std::time::Duration>,
+    pending: Query<(), With<crate::bake::InitialBake>>,
+    children: Query<&Children, With<crate::CharacterRoot>>,
+    target: Res<TurnTick>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut character: Single<&mut Transform, With<crate::CharacterRoot>>,
+    mut hair: Single<
+        (&Mesh3d, &mut Transform, &mut tail::dynamics::Turn),
+        Without<crate::CharacterRoot>,
+    >,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let wall_clock = args.play_turn;
+    let tick = if wall_clock {
+        if children.is_empty() || !pending.is_empty() {
+            return;
+        }
+        if keys.just_pressed(KeyCode::Space) {
+            *elapsed = std::time::Duration::ZERO;
+        } else {
+            *elapsed += time.delta();
+        }
+        let end = 600;
+        (elapsed.as_nanos() * u128::from(crate::motion::TICK_HZ) / 1_000_000_000).min(end) as u32
+    } else {
+        target.0
+    };
+    let (handle, transform, turn) = &mut *hair;
+    if tick == turn.tick {
+        return;
+    }
+    let Some(yaw) = meshes
+        .get_mut(&handle.0)
+        .and_then(|mut mesh| turn.seek(&mut mesh, tick))
+    else {
+        error!("Cannot reconstruct ponytail at tick {tick}");
+        exit.write(AppExit::error());
+        return;
+    };
+    transform.rotation = Quat::from_rotation_y(yaw as f32);
+    character.rotation = transform.rotation;
 }
 
 fn texture(
@@ -173,10 +231,35 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<Hair>>,
+    args: Res<crate::Args>,
+    mut character: Single<&mut Transform, With<crate::CharacterRoot>>,
 ) {
     let data = read_asset();
-    let (mesh, [atlas, detail, transfer, contact]) =
+    let (mut mesh, [atlas, detail, transfer, contact]) =
         decode(&data).expect("Invalid hs2_realtime.bin");
+    let mut transform = Transform::IDENTITY;
+    let mut playback = None;
+    if args.turn_tick.is_some() || args.play_turn {
+        let tick = args.turn_tick.unwrap_or(0);
+        let mut turn = tail::dynamics::Turn::bind(&mesh, args.rigid_tail)
+            .expect("Invalid HS2 ponytail binding");
+        if args.smooth_turn {
+            turn.smooth_start();
+            info!("Turn: smooth 60 degrees");
+        }
+        let yaw = turn.seek(&mut mesh, tick).expect("Invalid HS2 guide");
+        transform.rotation = Quat::from_rotation_y(yaw as f32);
+        character.rotation = transform.rotation;
+        if args.turn_end.is_some() || args.play_turn {
+            mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+            commands.insert_resource(TurnTick(tick));
+            playback = Some(turn);
+        }
+        info!(
+            "Turn tick {tick}: yaw={yaw:.6}, rigid_tail={}, hair_shadow={}",
+            args.rigid_tail, !args.no_hair_shadow
+        );
+    }
     commands.insert_resource(Contact(images.add(contact)));
     info!(
         "Realtime hair: {} vertices, {} triangles, {} payload bytes",
@@ -197,11 +280,18 @@ fn setup(
             transfer: images.add(transfer),
         },
     };
-    commands.spawn((
+    let mut hair = commands.spawn((
         Name::new("HS2 realtime hair"),
+        transform,
         Mesh3d(meshes.add(mesh)),
         MeshMaterial3d(materials.add(material)),
     ));
+    if let Some(turn) = playback {
+        hair.insert(turn);
+    }
+    if args.no_hair_shadow {
+        hair.insert(bevy::light::NotShadowCaster);
+    }
 }
 
 #[cfg(test)]

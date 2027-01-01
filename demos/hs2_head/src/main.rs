@@ -59,10 +59,12 @@ enum View {
     Oblique,
     Ear,
     Bust,
+    Tail,
     Original,
 }
 
 #[derive(Parser, Debug, Resource)]
+#[command(group(clap::ArgGroup::new("turn_motion").args(["play_turn", "turn_tick"])))]
 struct Args {
     #[arg(short = 'o', long)]
     orbit: bool,
@@ -116,6 +118,26 @@ struct Args {
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=10000),
           conflicts_with_all = ["orbit", "raytracing"])]
     bench_frames: u32,
+    /// Freeze the 60 Hz turn replay at this tick before rendering any samples.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=600),
+          conflicts_with_all = ["extended", "raytracing", "nylon", "leg_view", "bench_frames"])]
+    turn_tick: Option<u32>,
+    /// Save each tick from --turn-tick through this tick to the --output directory.
+    #[arg(long, requires_all = ["turn_tick", "output"], conflicts_with = "orbit",
+          value_parser = clap::value_parser!(u32).range(0..=600))]
+    turn_end: Option<u32>,
+    /// Play the turn once in the interactive view. Press Space to restart.
+    #[arg(long, requires = "orbit", conflicts_with_all = ["turn_tick", "extended", "raytracing", "nylon", "leg_view"])]
+    play_turn: bool,
+    /// Ease the 60-degree turn in and out over the same half second (no trace playback).
+    #[arg(long, requires = "turn_motion")]
+    smooth_turn: bool,
+    /// Rigid control at exactly the same turn pose, without ponytail simulation.
+    #[arg(long, requires = "turn_tick")]
+    rigid_tail: bool,
+    /// Diagnostic control: remove hair from shadow maps only.
+    #[arg(long, requires = "turn_tick")]
+    no_hair_shadow: bool,
     /// Headless image path (default: demos/hs2_head/output/00000.png).
     #[arg(long)]
     output: Option<PathBuf>,
@@ -125,6 +147,26 @@ fn main() {
     let mut app = App::new();
 
     let mut args = Args::parse();
+    if let (Some(first), Some(end)) = (args.turn_tick, args.turn_end) {
+        if end < first || args.samples != 1 {
+            use clap::CommandFactory;
+            Args::command()
+                .error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "--turn-end requires --samples 1 and end >= start",
+                )
+                .exit();
+        }
+    }
+    if (args.turn_tick.is_some() || args.play_turn) && args.stage != portrait::Stage::Realtime {
+        use clap::CommandFactory;
+        Args::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "turn replay requires --stage realtime",
+            )
+            .exit();
+    }
     // Keep the original N/H controls available even when starting with bare legs.
     if args.leg_view {
         args.flat = !args.light;
@@ -196,6 +238,9 @@ fn main() {
     app.run();
 }
 
+#[derive(Component)]
+struct CharacterRoot;
+
 fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
     let hs2_head = asset_server
         .load(GltfAssetLabel::Scene(0).from_asset("materials/hs2_body_greybox_mini_2.glb"));
@@ -203,6 +248,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
     commands.spawn((
         WorldAssetRoot(hs2_head),
         Transform::from_scale(Vec3::new(10.0, 10.0, 10.0)),
+        CharacterRoot,
     ));
 }
 
@@ -227,6 +273,7 @@ fn setup_camera(mut commands: Commands, args: Res<Args>, mut images: ResMut<Asse
         View::Oblique => (Vec3::new(0.12, 18.90, 0.68), 42.0, 6.0, 0.03, 6.5),
         View::Ear => (Vec3::new(0.05, 18.74, 0.10), 66.0, 9.0, -1.15, 11.5),
         View::Bust => (Vec3::new(0.0, 17.77, 0.0), -16.0, 13.0, 0.70, 24.0),
+        View::Tail => (Vec3::new(-0.65, 18.35, -1.1), -144.0, 12.0, 0.25, 24.0),
         View::Original => (Vec3::new(0.0, 15.0, 0.0), 0.0, 20.0, 3.0, 45.0),
     };
     let (sin, cos) = yaw.to_radians().sin_cos();
