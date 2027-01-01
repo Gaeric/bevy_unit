@@ -41,6 +41,7 @@ pub(crate) fn prepare_added_cloths(
             Option<&ClothLongRangeAttachments>,
             Option<&ClothExternalFriction>,
             Option<&ClothSelfCollision>,
+            Option<&crate::ClothAirDrag>,
         ),
         Added<Cloth>,
     >,
@@ -59,6 +60,7 @@ pub(crate) fn prepare_added_cloths(
         long_range,
         friction,
         self_collision,
+        air_drag,
     ) in &cloths
     {
         if !settings.gravity.is_finite() || settings.substeps == 0 || settings.iterations == 0 {
@@ -120,9 +122,23 @@ pub(crate) fn prepare_added_cloths(
             ConstraintSchedule::Jacobi(_) | ConstraintSchedule::TinyNedoV3 { .. } => (0, 0, 0),
             ConstraintSchedule::Vbd { rest, .. } => (0, 0, rest.colors.len()),
         };
+        let substep_dt = time.timestep().as_secs_f32() / settings.substeps as f32;
+        let drag = air_drag.map_or(0.0, |d| d.rate);
+        if !drag.is_finite()
+            || drag < 0.0
+            || (air_drag.is_some()
+                && !matches!(solver, ClothSolver::ColoredGs | ClothSolver::Jacobi))
+        {
+            warn!(
+                ?entity,
+                "ClothAirDrag requires XPBD and a finite nonnegative rate"
+            );
+            continue;
+        }
+        let velocity_loss = -(-drag * substep_dt).exp_m1();
         let step_params = StepParams {
-            gravity: settings.gravity.extend(0.0).to_array(),
-            substep_dt: time.timestep().as_secs_f32() / settings.substeps as f32,
+            gravity: settings.gravity.extend(velocity_loss).to_array(),
+            substep_dt,
             particle_count: prepared.particles.len() as u32,
             stretch_count: prepared.stretch_constraints.len() as u32,
             substeps: settings.substeps,

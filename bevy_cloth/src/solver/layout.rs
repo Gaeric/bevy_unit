@@ -119,7 +119,7 @@ pub(crate) struct AttachmentTarget {
 #[extract_app(RenderApp)]
 #[extract_component_filter(Added<StepParams>)]
 pub(crate) struct StepParams {
-    /// World-space acceleration in xyz; w is reserved and set to zero.
+    /// World acceleration in xyz; w is XPBD velocity loss per substep (default 0).
     pub gravity: [f32; 4],
     /// Positive, finite substep duration in seconds, not the full tick duration.
     pub substep_dt: f32,

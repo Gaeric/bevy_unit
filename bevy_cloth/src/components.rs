@@ -234,6 +234,14 @@ pub struct DynamicAttachment {
     pub local_offset: Vec3,
 }
 
+/// Optional XPBD world-space linear drag, read at initialization. This slows
+/// bulk motion as well as oscillation; it is not internal material damping.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct ClothAirDrag {
+    /// Nonnegative velocity decay rate in inverse seconds.
+    pub rate: f32,
+}
+
 /// Per-cloth simulation settings, read at initialization; runtime edits are not applied.
 /// Gravity is copied into GPU StepParams; substeps and iterations control dispatches.
 #[derive(Component, Clone, Copy, Debug, ExtractComponent)]

@@ -32,7 +32,9 @@ fn predict(@builtin(global_invocation_id) invocation: vec3<u32>) {
     }
 
     let dt = step_params.substep_dt;
-    let velocity = velocities[index].xyz + step_params.gravity.xyz * dt;
+    // w = 1 - exp(-rate * dt), prepared once. No drag on hard pins.
+    let retained = velocities[index].xyz * (1.0 - step_params.gravity.w);
+    let velocity = retained + step_params.gravity.xyz * dt;
 
     velocities[index] = vec4<f32>(velocity, 0.0);
     particles[index].position = particle.position + velocity * dt;
