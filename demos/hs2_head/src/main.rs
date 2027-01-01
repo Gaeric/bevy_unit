@@ -21,6 +21,7 @@ mod ext_mat;
 mod groom;
 mod headless;
 mod mat_convert;
+mod motion;
 mod portrait;
 mod raytracing;
 mod realtime;
