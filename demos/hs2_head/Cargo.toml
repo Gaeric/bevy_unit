@@ -20,6 +20,7 @@ bevy = { version = "0.20.1", features = [
         "experimental_pbr_pcss",
 ] }
 clap = { version = "4.0", features = ["derive"] }
+bevy_cloth = { path = "../../bevy_cloth", optional = true }
 
 [features]
 default = ["dev"]

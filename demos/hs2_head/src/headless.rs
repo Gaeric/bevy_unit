@@ -157,6 +157,10 @@ fn capture_when_ready(
     mut key: Query<&mut Transform, With<StudioKey>>,
     pending: Query<Entity, With<InitialBake>>,
     turn: Option<ResMut<crate::realtime::TurnTick>>,
+    #[cfg(feature = "bevy_cloth")] mut live: Query<(
+        &mut bevy_cloth::ClothRigidBatch,
+        &mut bevy_cloth::ClothRigidSync,
+    )>,
     mut groom: Query<&mut Visibility, With<crate::groom::Groom>>,
     thickness: Option<Res<crate::portrait::Thickness>>,
     server: Res<AssetServer>,
@@ -204,6 +208,20 @@ fn capture_when_ready(
     }
     if let (Some(start), Some(end), Some(mut tick)) = (args.turn_tick, args.turn_end, turn) {
         if capture.should_request(ready, end - start + 1) {
+            #[cfg(feature = "bevy_cloth")]
+            if args.live_skirt {
+                let Ok(stream) = live.single_mut() else {
+                    return;
+                };
+                if !crate::realtime::live_skirt::capture_tick(
+                    stream,
+                    capture.requested,
+                    end,
+                    args.smooth_turn,
+                ) {
+                    return;
+                }
+            }
             tick.0 = start + capture.requested;
             capture.requested += 1;
             info!("Requesting turn tick {}", tick.0);

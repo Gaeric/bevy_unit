@@ -10,6 +10,8 @@ use bevy::{
 };
 use std::path::Path;
 
+#[cfg(feature = "bevy_cloth")]
+pub(crate) mod live_skirt;
 mod skirt;
 mod tail;
 
@@ -73,6 +75,10 @@ fn update_turn(
     >,
     mut exit: MessageWriter<AppExit>,
 ) {
+    // Live playback owns TurnTick in Update. Never seek ahead of the skirt receipt.
+    #[cfg(feature = "bevy_cloth")]
+    let wall_clock = args.play_turn && !args.live_skirt;
+    #[cfg(not(feature = "bevy_cloth"))]
     let wall_clock = args.play_turn;
     let tick = if wall_clock {
         if children.is_empty() || !pending.is_empty() {

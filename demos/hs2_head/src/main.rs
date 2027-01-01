@@ -135,6 +135,19 @@ struct Args {
     /// Ease the 60-degree turn in and out over the same half second (no trace playback).
     #[arg(long, requires = "turn_motion", conflicts_with = "skirt_trace")]
     smooth_turn: bool,
+    /// Drive the skirt GPU solver without a trace. With --play-turn: P pauses/resumes,
+    /// Space rebuilds the solver and restarts after 45 stationary warmup ticks.
+    #[cfg(feature = "bevy_cloth")]
+    #[arg(long, conflicts_with_all = ["skirt_trace", "skirt_dump", "rigid_tail"])]
+    live_skirt: bool,
+    /// Fuse single-workgroup GS suffixes without changing the 24x4 budget.
+    #[cfg(feature = "bevy_cloth")]
+    #[arg(long, requires = "live_skirt")]
+    skirt_tail64: bool,
+    /// Descend directly into the nearer BVH child for rigid skirt contacts.
+    #[cfg(feature = "bevy_cloth")]
+    #[arg(long, requires = "live_skirt")]
+    skirt_direct_bvh: bool,
     /// Replay a 121-frame C2c world-space skirt trace with the turn.
     #[arg(long)]
     skirt_trace: Option<PathBuf>,
@@ -230,6 +243,21 @@ fn main() {
         });
     }
 
+    #[cfg(feature = "bevy_cloth")]
+    if args.live_skirt {
+        if !args.play_turn
+            && (args.turn_tick != Some(0) || args.turn_end.is_none_or(|end| end > 120))
+        {
+            use clap::CommandFactory;
+            Args::command()
+                .error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "--live-skirt requires --orbit --play-turn or --turn-tick 0 --turn-end 0..120",
+                )
+                .exit();
+        }
+        realtime::live_skirt::install(&mut app, args.play_turn);
+    }
     if args.light {
         app.add_observer(added_lights);
     } else if !args.flat {

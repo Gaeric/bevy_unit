@@ -3880,6 +3880,7 @@ name = "hs2_head"
 version = "0.1.1"
 dependencies = [
  "bevy",
+ "bevy_cloth",
  "clap",
 ]
 
