@@ -26,4 +26,4 @@ pub use components::{
 pub use output::mapping::ClothRenderMap;
 pub use plugin::ClothPlugin;
 pub use solver::gpu::ClothGsTail64;
-pub use solver::rigid_batch::{ClothRigidBatch, ClothRigidSync};
+pub use solver::rigid_batch::{ClothRigidBatch, ClothRigidDirectBvh, ClothRigidSync};

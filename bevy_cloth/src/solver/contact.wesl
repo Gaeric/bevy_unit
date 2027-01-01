@@ -1,6 +1,6 @@
 import super::layout::{Particle, StepParams};
 import super::super::collision::bvh_query::{
-    closest_hit, QueryHit, QUERY_OK, INVALID_TRIANGLE, indices, finite_scalar, finite_vector,
+    closest_hit, traverse_impl, UNBOUNDED, QueryHit, QUERY_OK, INVALID_TRIANGLE, indices, finite_scalar, finite_vector,
 };
 
 @if(XPBD_CONTACT_TRACE)
@@ -109,7 +109,8 @@ fn rigid_contact(@builtin(global_invocation_id) invocation: vec3<u32>) {
     let rotation = mat3x3<f32>(frame[0].xyz, frame[1].xyz, frame[2].xyz);
     let position = particles[index].position;
     let query = transpose(rotation) * (position - frame[3].xyz);
-    let hit = closest_hit(query);
+    @if(DIRECT_BVH) let hit = traverse_impl(query, UNBOUNDED, true);
+    @if(!DIRECT_BVH) let hit = closest_hit(query);
     let projection = project_contact(query, hit);
     particles[index].position = position + rotation * projection.delta;
 }

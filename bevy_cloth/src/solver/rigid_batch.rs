@@ -114,8 +114,15 @@ mod tests {
     }
 }
 
+/// Opt in at spawn to immediate near-child descent for rigid batch contacts.
+#[derive(Component, Clone, ExtractComponent)]
+#[extract_app(RenderApp)]
+#[extract_component_filter(Added<ClothRigidDirectBvh>)]
+pub struct ClothRigidDirectBvh;
+
 #[derive(Resource)]
 pub(crate) struct BatchPipelines {
+    direct: ComputePipelineDescriptor,
     layout: BindGroupLayoutDescriptor,
     pub pins: CachedComputePipelineId,
     pub contact: CachedComputePipelineId,
@@ -146,12 +153,13 @@ pub(crate) fn init(
             ..default()
         }
     };
-    let contact = queue(
+    let mut direct = queue(
         load_embedded_asset!(server.as_ref(), "contact.wesl"),
         "rigid_contact",
         vec![contact.cloth.clone(), contact.collider.clone()],
     );
-    let contact = cache.queue_compute_pipeline(contact);
+    let contact = cache.queue_compute_pipeline(direct.clone());
+    direct.shader_defs.push("DIRECT_BVH".into());
     commands.insert_resource(BatchPipelines {
         pins: cache.queue_compute_pipeline(queue(
             load_embedded_asset!(server.as_ref(), "attachments.wesl"),
@@ -159,6 +167,7 @@ pub(crate) fn init(
             vec![pins.layout.clone()],
         )),
         contact,
+        direct,
         layout,
     });
 }
@@ -167,6 +176,7 @@ pub(crate) fn init(
 pub(crate) struct GpuBatch {
     buffer: Buffer,
     pub binding: BindGroup,
+    pub direct: Option<CachedComputePipelineId>,
     pub stride: u32,
     pub sequence: u64,
     // Only valid when every substep reads offset zero.
@@ -214,11 +224,12 @@ pub(crate) fn upload(
         Entity,
         Ref<ClothRigidBatch>,
         &crate::ClothStepSettings,
+        Has<ClothRigidDirectBvh>,
         Option<&mut GpuBatch>,
     )>,
 ) {
     let stride = device.limits().min_uniform_buffer_offset_alignment.max(64);
-    for (entity, batch, settings, gpu) in &mut cloths {
+    for (entity, batch, settings, direct, gpu) in &mut cloths {
         if !batch.is_changed() && gpu.is_some() {
             continue;
         }
@@ -288,6 +299,7 @@ pub(crate) fn upload(
             })),
         );
         commands.entity(entity).insert(GpuBatch {
+            direct: direct.then(|| cache.queue_compute_pipeline(pipeline.direct.clone())),
             buffer,
             binding,
             stride,

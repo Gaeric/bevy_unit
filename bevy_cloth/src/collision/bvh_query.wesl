@@ -230,6 +230,10 @@ fn closest_hit_with_hint(p: vec3<f32>, triangle: u32) -> QueryHit {
 // Geometry and tree indices are validated by CPU preparation.
 // Returns an unsigned global nearest point, not an inside/outside decision.
 fn traverse_closest(p: vec3<f32>, hint_distance: f32) -> QueryHit {
+    return traverse_impl(p, hint_distance, false);
+}
+
+fn traverse_impl(p: vec3<f32>, hint_distance: f32, direct: bool) -> QueryHit {
     var hit = empty_hit();
     if !finite_vector(p) {
         hit.status = QUERY_NUMERIC_ERROR;
@@ -245,9 +249,11 @@ fn traverse_closest(p: vec3<f32>, hint_distance: f32) -> QueryHit {
     stack[0] = 0u;
     var stack_size = 1u;
     var visited_nodes = 0u;
+    var next_id = 0u;
+    var follow_near = false;
 
     loop {
-        if stack_size == 0u {
+        if !follow_near && stack_size == 0u {
             break;
         }
         // A valid tree visits each node at most once. Also bounds accidental cycles.
@@ -256,18 +262,26 @@ fn traverse_closest(p: vec3<f32>, hint_distance: f32) -> QueryHit {
             return hit;
         }
 
-        stack_size -= 1u;
-        let node_id = stack[stack_size];
-        let node = nodes[node_id];
+        let recheck = !follow_near;
+        follow_near = false;
+        if recheck {
+            stack_size -= 1u;
+            next_id = stack[stack_size];
+        }
+        let node = nodes[next_id];
         visited_nodes += 1u;
 
-        let lower_bound = bounds_distance_squared(p, node);
-        if !finite_scalar(lower_bound) {
-            hit.status = QUERY_NUMERIC_ERROR;
-            return hit;
-        }
-        if lower_bound > best_distance {
-            continue;
+        // Only immediate descent can reuse the parent's rejection test. A
+        // deferred sibling must still be tested against the new best distance.
+        if recheck {
+            let lower_bound = bounds_distance_squared(p, node);
+            if !finite_scalar(lower_bound) {
+                hit.status = QUERY_NUMERIC_ERROR;
+                return hit;
+            }
+            if lower_bound > best_distance {
+                continue;
+            }
         }
 
         if node.primitive_count > 0u {
@@ -323,8 +337,13 @@ fn traverse_closest(p: vec3<f32>, hint_distance: f32) -> QueryHit {
                 hit.status = QUERY_STACK_OVERFLOW;
                 return hit;
             }
-            stack[stack_size] = near_id;
-            stack_size += 1u;
+            if direct {
+                next_id = near_id;
+                follow_near = true;
+            } else {
+                stack[stack_size] = near_id;
+                stack_size += 1u;
+            }
         }
     }
 

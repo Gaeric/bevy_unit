@@ -54,6 +54,11 @@
   与上一常量批完全相同则只更新序号，不再写缓冲。混合批恢复正常步长。此优化不跳过任何求解子步，也不缓存接触结果。
   [[file:../demos/hs2_head/PHYSICS.md][HS2 R5c]] 验证两次静动切换与逐色/尾色结果。上传字节减少不等于整帧提速。
 
+  可选 =ClothRigidDirectBvh= 与 =ClothRigidBatch= 一起创建。仅刚体批的稳定和预测后接触改为直接下降到刚检查过的近子节点，
+  延迟处理的远端仍重新判断，保持等距顺序、栈上限及符号规则。无新绑定或面缓存；专用管线就绪前不记录该批。
+  [[file:../demos/hs2_head/PHYSICS.md][HS2 R6]] 在线加 =--live-skirt --skirt-direct-bvh=，示例用 =gs-direct= 配合 =batch= 或 =batch-smooth= 。
+  关闭时沿用逐节点出栈；隔离查询中减少重复计算不保证实际提速。
+
   在线单在途协议：在同一实体一起添加新的 =ClothRigidSync::default()= ，不要跨实例或重建复用。仅当 =sync.recorded() == batch.sequence= 时调用 =sync.present(batch.sequence)= ，成功后发布相应角色姿态，再按需填充下一批并将序号加一。否则保留输入不动，渲染端等待管线、绑定及刚体碰撞体就绪后重试。回执表示求解命令已记录，不是 GPU 完成、显示或回读。启用回执时在下一批求解前写已发布状态到 Mesh；未发布则保持旧画面。未添加回执的同步示例仍在求解后写回。
 
   =cargo test --locked -p bevy_cloth --test rigid_sync -- --ignored= 检查延迟碰撞体、重复/跳号和延迟发布的实际 Mesh。[[file:../demos/hs2_head/PHYSICS.md][HS2 R3]]：=cargo run --locked -p hs2_head --features bevy_cloth -- --orbit --view motion --play-turn --live-skirt= ，P 暂停/恢复，空格重建并预热 45 tick。软件 Vulkan 已测功能，不是实机性能结论。

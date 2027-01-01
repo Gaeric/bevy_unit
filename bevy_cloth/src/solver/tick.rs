@@ -365,10 +365,15 @@ pub(crate) fn simulate_cloths(
             }
             let Some((pins, contact)) = cache
                 .get_compute_pipeline(batches.pins)
-                .zip(cache.get_compute_pipeline(batches.contact))
+                .zip(cache.get_compute_pipeline(gpu.direct.unwrap_or(batches.contact)))
             else {
                 continue;
             };
+            debug!(
+                "BVH sequence={} direct={}",
+                gpu.sequence,
+                gpu.direct.is_some()
+            );
             simulation.tick_cursor = Some(cursor);
             Some(RigidStep { gpu, pins, contact })
         } else {
@@ -420,19 +425,9 @@ pub(crate) fn simulate_cloths(
                                 timestamp_writes: None,
                             });
                     if let (Some(binding), Some(pipelines)) = (contacts, vbd_contact) {
-                        record_timed(
-                            sample.as_mut(),
-                            &mut pass,
-                            TimingStage::StaticContact,
-                            |pass| {
-                                pipelines.record_contacts(
-                                    pass,
-                                    binding,
-                                    &static_meshes,
-                                    particle_workgroups,
-                                );
-                            },
-                        );
+                        record_timed(sample.as_mut(), &mut pass, TimingStage::StaticContact, |pass| {
+                            pipelines.record_contacts(pass, binding, &static_meshes, particle_workgroups);
+                        });
                     }
                     record_timed(sample.as_mut(), &mut pass, TimingStage::Predict, |pass| {
                         neural.predict(pass);
@@ -639,8 +634,7 @@ pub(crate) fn simulate_cloths(
             vbd_contact_refresh,
             sweep: &sweep,
         };
-        if tick.rigid.is_none()
-            && tick_cursor < requested
+        if tick.rigid.is_none() && tick_cursor < requested
             && let Some(capture) = capture.as_deref_mut()
             && let Some(ready) = capture.take_ready(entity)
             && let Some(recorder) = ready.start(
@@ -682,21 +676,13 @@ pub(crate) fn simulate_cloths(
             }
             tick.record(&mut context, &NoTrace, sample.as_mut());
             if batch.is_some()
-                && let ConstraintSweep::ColoredGs {
-                    schedule,
-                    stretch,
-                    bend,
-                    ..
-                } = &sweep
+                && let ConstraintSweep::ColoredGs { schedule, stretch, bend, .. } = &sweep
             {
                 debug!(
                     "GS sequence={} stretch_tail={} bend_tail={}",
                     tick_cursor + 1,
-                    stretch
-                        .tail
-                        .map_or(0, |(i, _)| schedule.stretch_colors.len() - i),
-                    bend.and_then(|b| b.tail)
-                        .map_or(0, |(i, _)| schedule.bend_colors.len() - i),
+                    stretch.tail.map_or(0, |(i, _)| schedule.stretch_colors.len() - i),
+                    bend.and_then(|b| b.tail).map_or(0, |(i, _)| schedule.bend_colors.len() - i),
                 );
             }
             if let (Some(timings), Some(sample)) = (timings.as_deref_mut(), sample) {
@@ -810,9 +796,7 @@ impl RecordTick<'_> {
         mut timing: Option<&mut TickTiming>,
     ) {
         // XPBD updates dynamic pins before stabilizing contacts.
-        let xpbd_pins = self
-            .pins
-            .filter(|_| self.stabilize.is_some() && self.rigid.is_none());
+        let xpbd_pins = self.pins.filter(|_| self.stabilize.is_some() && self.rigid.is_none());
         if let Some((pins, pipeline)) = xpbd_pins {
             pins.record(context, pipeline);
         }

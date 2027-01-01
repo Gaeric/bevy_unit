@@ -82,6 +82,7 @@ impl Plugin for ClothPlugin {
                 ExtractComponentPlugin::<crate::ClothGsTail64>::default(),
                 ExtractComponentPlugin::<crate::ClothRigidBatch>::default(),
                 ExtractComponentPlugin::<crate::ClothRigidSync>::default(),
+                ExtractComponentPlugin::<crate::ClothRigidDirectBvh>::default(),
                 ExtractComponentPlugin::<pin_targets::AttachmentTargets>::default(),
                 ExtractComponentPlugin::<pin_targets::SoftTargets>::default(),
                 ExtractComponentPlugin::<StepParams>::default(),
