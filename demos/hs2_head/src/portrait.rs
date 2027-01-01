@@ -137,7 +137,17 @@ pub fn specialize(
     else {
         return;
     };
-    if matches!(label, "head" | "body") {
+    if label == "eyelash" && (args.play_turn || args.turn_tick.is_some()) {
+        // Keep translucent lashes in front of the lid shell throughout a turn.
+        // Their transformed AABB centers are 0.102 display units apart. Bevy
+        // uses float bias for transparent sorting, integer bias for raster depth.
+        if let Some(mut lash) = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .get_mut(baked)
+        {
+            lash.depth_bias = 0.11;
+        }
+    } else if matches!(label, "head" | "body") {
         let thickness = world.resource::<Thickness>().0.clone();
         // Burley diffusion distances in mm, and head-only cross-surface transport.
         let contact = world
