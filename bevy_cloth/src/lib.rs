@@ -1,5 +1,9 @@
 //! GPU cloth simulation, with retained reference and legacy implementations.
 
+// Allow unit tests with private GPU access to reuse tests/support/headless.rs.
+#[cfg(test)]
+extern crate self as bevy_cloth;
+
 mod collision;
 mod components;
 pub mod compute_skinning;
@@ -21,4 +25,5 @@ pub use components::{
 };
 pub use output::mapping::ClothRenderMap;
 pub use plugin::ClothPlugin;
+pub use solver::gpu::ClothGsTail64;
 pub use solver::rigid_batch::{ClothRigidBatch, ClothRigidSync};

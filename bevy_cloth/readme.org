@@ -34,6 +34,14 @@
   Jacobi 每轮先按拉伸邻接表求解并写回，再按独立邻接表求解弯曲和可选 LRA。
   两个阶段各自使用同一份位置做累加，弯曲和 LRA 不再占用拉伸的度数；第二阶段为空时不再写回。
 
+  实验开关：创建 =Cloth= 时加 =bevy_cloth::ClothGsTail64= ，只影响 Colored GS。拉伸、弯曲各自取末尾连续 2–9 色，
+  每色 1–64 条；范围不合、尾段过长或专用管线未就绪时该阶段仍逐色提交。首色 16 B uniform 的后 8 B 存后续计数，
+  按原顺序逐色累加起点，位置与 λ 仍用原 storage 槽。同一 dispatch 只有一个 64 线程组，色间全员 =storageBarrier()= ；
+  空线程和无效约束不能跳过同步。无跨组同步，不合并拉伸与弯曲，不改 LRA、接触或子步清零。关闭时不请求专用管线。
+  [[file:../demos/hs2_head/PHYSICS.md][HS2 R5b]]：在 =--live-skirt= 后加 =--skirt-tail64= 。裙子 24×4 内部 dispatch 2976→2304/tick，
+  软件 Vulkan 双动作读回一致，不是实机提速结论。=cargo test --locked -p bevy_cloth --lib tail64 -- --include-ignored --nocapture=
+  需本地 R2 夹具与轨迹；不带 =--include-ignored= 仅测打包边界。
+
   拉伸和弯曲是基础约束。长距离约束（LRA）默认关闭，可在添加 =Cloth= 时同时添加
   =ClothLongRangeAttachments { compliance: 0.0 }=；零表示刚性距离上限。
   每个能沿原网格边到达挂点的自由粒子至多生成一条约束，上限取挂点目标应用前的最短静止路径长度。

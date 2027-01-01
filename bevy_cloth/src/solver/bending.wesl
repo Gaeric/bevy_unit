@@ -25,7 +25,26 @@ fn solve_bending(@builtin(global_invocation_id) invocation: vec3<u32>) {
         return;
     }
 
-    let index = range_params.start + local_index;
+    bend_one(range_params.start + local_index);
+}
+
+// Uniform loop and exits: even idle lanes rendezvous between colors.
+@if(TAIL64)
+@compute @workgroup_size(64)
+fn bend_tail64(@builtin(local_invocation_index) lane: u32) {
+    var start = range_params.start;
+    var count = range_params.count;
+    for (var i = 0u; i < 9u; i++) {
+        if lane < count { bend_one(start + lane); }
+        if i == 8u { break; }
+        start += count;
+        count = (range_params.padding[i / 4u] >> (8u * (i % 4u))) & 255u;
+        if count == 0u { break; }
+        storageBarrier();
+    }
+}
+
+fn bend_one(index: u32) {
     let constraint = bend_constraints[index];
     let ids = constraint.particles;
     let a = particles[ids.x];

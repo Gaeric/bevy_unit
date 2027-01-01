@@ -79,6 +79,7 @@ impl Plugin for ClothPlugin {
                 ExtractComponentPlugin::<VbdStaticCollider>::default(),
                 ExtractResourcePlugin::<ClothTicks>::default(),
                 ExtractComponentPlugin::<PreparedCloth>::default(),
+                ExtractComponentPlugin::<crate::ClothGsTail64>::default(),
                 ExtractComponentPlugin::<crate::ClothRigidBatch>::default(),
                 ExtractComponentPlugin::<crate::ClothRigidSync>::default(),
                 ExtractComponentPlugin::<pin_targets::AttachmentTargets>::default(),

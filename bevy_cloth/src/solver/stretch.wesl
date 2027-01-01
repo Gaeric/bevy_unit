@@ -27,7 +27,26 @@ fn solve_stretch(@builtin(global_invocation_id) invocation: vec3<u32>) {
         return;
     }
 
-    let index = stretch_range_params.start + local_index;
+    stretch_one(stretch_range_params.start + local_index);
+}
+
+// Only dispatched as one workgroup. Early outs in stretch_one never skip a barrier.
+@if(TAIL64)
+@compute @workgroup_size(64)
+fn stretch_tail64(@builtin(local_invocation_index) lane: u32) {
+    var start = stretch_range_params.start;
+    var count = stretch_range_params.count;
+    for (var i = 0u; i < 9u; i++) {
+        if lane < count { stretch_one(start + lane); }
+        if i == 8u { break; }
+        start += count;
+        count = (stretch_range_params.padding[i / 4u] >> (8u * (i % 4u))) & 255u;
+        if count == 0u { break; }
+        storageBarrier();
+    }
+}
+
+fn stretch_one(index: u32) {
     let constraint = stretch_constraints[index];
 
     let index_a = constraint.particles.x;

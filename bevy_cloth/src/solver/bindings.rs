@@ -182,6 +182,8 @@ impl ClothIntegrationBindGroupLayout {
 pub(crate) struct ColoredGsBindGroups {
     pub stretch: BindGroup,
     pub bend: Option<BindGroup>,
+    pub stretch_tail: Option<(usize, bevy::render::render_resource::CachedComputePipelineId)>,
+    pub bend_tail: Option<(usize, bevy::render::render_resource::CachedComputePipelineId)>,
     pub tethers: Option<BindGroup>,
 }
 

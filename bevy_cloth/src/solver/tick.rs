@@ -43,6 +43,9 @@ use super::{
     vbd::{VbdBindings, VbdCollider, VbdContactPipelines, VbdPipelines},
 };
 
+#[cfg(test)]
+mod tail64_test;
+
 /// Total number of simulation ticks requested by Main World.
 /// Render World reads this value without modifying it.
 #[derive(Resource, Clone, Default, ExtractResource)]
@@ -109,18 +112,32 @@ fn record_contacts(
     }
 }
 
+#[derive(Clone, Copy)]
+struct ColorPass<'a> {
+    pipeline: &'a ComputePipeline,
+    binding: &'a BindGroup,
+    tail: Option<(usize, &'a ComputePipeline)>,
+}
+
 fn record_colors(
     pass: &mut ComputePass<'_>,
-    pipeline: &ComputePipeline,
-    bind_group: &BindGroup,
+    stage: ColorPass<'_>,
     colors: &[ConstraintColorRange],
     range_param_stride: u32,
 ) {
-    pass.set_pipeline(pipeline);
+    let bind_group = stage.binding;
+    let colors = stage.tail.map_or(colors, |(first, _)| &colors[..first]);
+    pass.set_pipeline(stage.pipeline);
     for (color, range) in colors.iter().enumerate() {
         let offset = color as u32 * range_param_stride;
         pass.set_bind_group(0, bind_group, &[offset]);
         pass.dispatch_workgroups(range.count.div_ceil(WORKGROUP_SIZE), 1, 1);
+    }
+    if let Some((first, pipeline)) = stage.tail {
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, bind_group, &[first as u32 * range_param_stride]);
+        // storageBarrier cannot order distinct workgroups.
+        pass.dispatch_workgroups(1, 1, 1);
     }
 }
 
@@ -128,26 +145,14 @@ fn record_colors(
 fn record_colored_gs_sweep(
     pass: &mut ComputePass<'_>,
     schedule: &ColoredGsSchedule,
-    (stretch_pipeline, stretch_bind_group): (&ComputePipeline, &BindGroup),
-    bend: Option<(&ComputePipeline, &BindGroup)>,
+    stretch: ColorPass<'_>,
+    bend: Option<ColorPass<'_>>,
     tethers: Option<(&ComputePipeline, &BindGroup, u32)>,
     range_param_stride: u32,
 ) {
-    record_colors(
-        pass,
-        stretch_pipeline,
-        stretch_bind_group,
-        &schedule.stretch_colors,
-        range_param_stride,
-    );
-    if let Some((pipeline, bind_group)) = bend {
-        record_colors(
-            pass,
-            pipeline,
-            bind_group,
-            &schedule.bend_colors,
-            range_param_stride,
-        );
+    record_colors(pass, stretch, &schedule.stretch_colors, range_param_stride);
+    if let Some(stage) = bend {
+        record_colors(pass, stage, &schedule.bend_colors, range_param_stride);
     }
     if let Some((pipeline, bind_group, workgroups)) = tethers {
         pass.set_pipeline(pipeline);
@@ -159,8 +164,8 @@ fn record_colored_gs_sweep(
 enum ConstraintSweep<'a> {
     ColoredGs {
         schedule: &'a ColoredGsSchedule,
-        stretch: (&'a ComputePipeline, &'a BindGroup),
-        bend: Option<(&'a ComputePipeline, &'a BindGroup)>,
+        stretch: ColorPass<'a>,
+        bend: Option<ColorPass<'a>>,
         tethers: Option<(&'a ComputePipeline, &'a BindGroup, u32)>,
         range_param_stride: u32,
     },
@@ -471,11 +476,22 @@ pub(crate) fn simulate_cloths(
                 let Some(stretch) = solve_stretch else {
                     continue;
                 };
+                // A pending or unavailable specialization uses the intact single-color slots.
+                let ready = |(first, id)| cache.get_compute_pipeline(id).map(|p| (first, p));
+                let stretch = ColorPass {
+                    pipeline: stretch,
+                    binding: &bindings.stretch,
+                    tail: bindings.stretch_tail.and_then(ready),
+                };
                 let bend = if let Some(binding) = &bindings.bend {
                     let Some(pipeline) = solve_bending else {
                         continue;
                     };
-                    Some((pipeline, binding))
+                    Some(ColorPass {
+                        pipeline,
+                        binding,
+                        tail: bindings.bend_tail.and_then(ready),
+                    })
                 } else {
                     None
                 };
@@ -489,7 +505,7 @@ pub(crate) fn simulate_cloths(
                 };
                 ConstraintSweep::ColoredGs {
                     schedule,
-                    stretch: (stretch, &bindings.stretch),
+                    stretch,
                     bend,
                     tethers,
                     range_param_stride,
@@ -665,6 +681,24 @@ pub(crate) fn simulate_cloths(
                 sample.begin(context.command_encoder());
             }
             tick.record(&mut context, &NoTrace, sample.as_mut());
+            if batch.is_some()
+                && let ConstraintSweep::ColoredGs {
+                    schedule,
+                    stretch,
+                    bend,
+                    ..
+                } = &sweep
+            {
+                debug!(
+                    "GS sequence={} stretch_tail={} bend_tail={}",
+                    tick_cursor + 1,
+                    stretch
+                        .tail
+                        .map_or(0, |(i, _)| schedule.stretch_colors.len() - i),
+                    bend.and_then(|b| b.tail)
+                        .map_or(0, |(i, _)| schedule.bend_colors.len() - i),
+                );
+            }
             if let (Some(timings), Some(sample)) = (timings.as_deref_mut(), sample) {
                 timings.finish_tick(sample, context.command_encoder());
             }
@@ -806,15 +840,7 @@ impl RecordTick<'_> {
 
         for substep in 0..self.substeps {
             let encoder = context.command_encoder();
-            if let Some(stretch) = &self.buffers.stretch {
-                encoder.clear_buffer(&stretch.lambdas, 0, None);
-            }
-            if let Some(bend) = &self.buffers.bending {
-                encoder.clear_buffer(&bend.lambdas, 0, None);
-            }
-            if let Some(tethers) = &self.buffers.tethers {
-                encoder.clear_buffer(&tethers.lambdas, 0, None);
-            }
+            self.buffers.clear_lambdas(encoder);
 
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                 label: Some("cloth substep"),

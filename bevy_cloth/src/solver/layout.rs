@@ -152,7 +152,7 @@ pub(crate) struct StepParams {
 pub(crate) struct ConstraintRangeParams {
     pub start: u32,
     pub count: u32,
-    /// Explicit padding, initialized to zero.
+    /// Zero except in a GS tail's first slot: up to eight following u8 counts.
     pub padding: [u32; 2],
 }
 

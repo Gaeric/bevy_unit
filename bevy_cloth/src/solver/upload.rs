@@ -2,7 +2,10 @@
 
 use bevy::{
     prelude::*,
-    render::{render_resource::PipelineCache, renderer::RenderDevice},
+    render::{
+        render_resource::{CachedComputePipelineId, ComputePipelineDescriptor, PipelineCache},
+        renderer::RenderDevice,
+    },
 };
 
 use crate::{
@@ -47,17 +50,20 @@ pub(crate) fn upload_cloths(
     self_collision_pipeline: Res<SelfCollisionPipeline>,
     attachment_pipeline: Res<AttachmentPipeline>,
     vbd_pipelines: Option<Res<VbdPipelines>>,
+    server: Res<AssetServer>,
+    mut tails: Local<[Option<CachedComputePipelineId>; 2]>,
     cloths: Query<
         (
             Entity,
             &PreparedCloth,
             &StepParams,
             Option<&AttachmentTargets>,
+            Has<crate::ClothGsTail64>,
         ),
         Added<PreparedCloth>,
     >,
 ) {
-    for (entity, prepared, step_params, targets) in &cloths {
+    for (entity, prepared, step_params, targets, tail64) in &cloths {
         if let ConstraintSchedule::Vbd {
             rest,
             contact_stiffness,
@@ -124,7 +130,38 @@ pub(crate) fn upload_cloths(
             contact_layout.create_cloth_bind_group(&device, &cache, &cloth_buffers);
         let constraints = match &prepared.schedule {
             ConstraintSchedule::ColoredGs(schedule) => {
-                let ranges = ColoredGsRangeBuffers::new(&device, schedule);
+                let ranges = ColoredGsRangeBuffers::new(&device, schedule, tail64);
+                // Queue only for eligible opt-ins; reuse across cloths and resets.
+                let queue = |shader, layout, entry: &'static str| {
+                    cache.queue_compute_pipeline(ComputePipelineDescriptor {
+                        label: Some(entry.into()),
+                        shader,
+                        layout: vec![layout],
+                        entry_point: Some(entry.into()),
+                        shader_defs: vec!["TAIL64".into()],
+                        ..default()
+                    })
+                };
+                let stretch_tail = ranges.stretch_tail.map(|first| {
+                    let id = tails[0].get_or_insert_with(|| {
+                        queue(
+                            bevy::asset::load_embedded_asset!(server.as_ref(), "stretch.wesl"),
+                            stretch_layout.descriptor.clone(),
+                            "stretch_tail64",
+                        )
+                    });
+                    (first, *id)
+                });
+                let bend_tail = ranges.bend_tail.map(|first| {
+                    let id = tails[1].get_or_insert_with(|| {
+                        queue(
+                            bevy::asset::load_embedded_asset!(server.as_ref(), "bending.wesl"),
+                            bend_layout.descriptor.clone(),
+                            "bend_tail64",
+                        )
+                    });
+                    (first, *id)
+                });
                 let stretch = stretch_layout.create_bind_group(
                     &device,
                     &cache,
@@ -144,6 +181,8 @@ pub(crate) fn upload_cloths(
                 ConstraintBindGroups::ColoredGs(ColoredGsBindGroups {
                     stretch,
                     bend,
+                    stretch_tail,
+                    bend_tail,
                     tethers,
                 })
             }
