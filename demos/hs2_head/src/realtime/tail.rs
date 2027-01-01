@@ -191,6 +191,8 @@ fn write_vertices(mesh: &mut Mesh, first: usize, out: &[Vertex]) -> Option<()> {
     Some(())
 }
 
+#[cfg(test)]
+mod contact;
 pub(super) mod dynamics;
 #[cfg(test)]
 mod tests;

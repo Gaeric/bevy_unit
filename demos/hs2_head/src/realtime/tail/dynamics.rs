@@ -165,6 +165,10 @@ impl Turn {
 }
 
 #[cfg(test)]
+#[path = "capsule.rs"]
+pub(super) mod capsule;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::motion::{Motion, Replay};
