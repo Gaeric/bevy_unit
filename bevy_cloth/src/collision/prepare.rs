@@ -246,7 +246,9 @@ mod tests {
         assert!(prepare_collider(&mesh, false).is_err());
 
         let mut mesh = triangle();
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32, 0.0]; 3]);
+        // insert_attribute rejects a mismatched format before prepare_collider sees it.
+        *mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION).unwrap() =
+            bevy::mesh::VertexAttributeValues::Float32x2(vec![[0.0; 2]; 3]);
         assert!(prepare_collider(&mesh, false).is_err());
 
         let mesh = Mesh::new(PrimitiveTopology::LineList, RenderAssetUsages::MAIN_WORLD);
