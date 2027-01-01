@@ -169,6 +169,39 @@ pub(crate) struct GpuBatch {
     pub binding: BindGroup,
     pub stride: u32,
     pub sequence: u64,
+    // Only valid when every substep reads offset zero.
+    constant: Option<PoseKey>,
+}
+
+type PoseKey = ([u32; 4], [u32; 3]);
+
+fn pose_key(pose: &Isometry3d) -> PoseKey {
+    (
+        pose.rotation.to_array().map(f32::to_bits),
+        pose.translation.to_array().map(f32::to_bits),
+    )
+}
+
+fn constant_batch(poses: &[Isometry3d]) -> bool {
+    let Some((first, rest)) = poses.split_first() else {
+        return false;
+    };
+    let key = pose_key(first);
+    rest.iter().all(|pose| pose_key(pose) == key)
+}
+
+#[test]
+fn constant_requires_every_pose_including_interior_samples() {
+    for count in [1, 24, 64] {
+        let mut poses = vec![Isometry3d::IDENTITY; count];
+        assert!(constant_batch(&poses));
+        if count > 1 {
+            poses[count / 2].translation.x = -0.0;
+            assert!(!constant_batch(&poses));
+            poses[count / 2] = Isometry3d::from(Quat::from_rotation_y(0.1));
+            assert!(!constant_batch(&poses));
+        }
+    }
 }
 
 pub(crate) fn upload(
@@ -194,13 +227,26 @@ pub(crate) fn upload(
             warn!(?entity, "rigid batch needs one pose per substep (1..=64)");
             continue;
         }
+        // Keep full capacity for the next moving tick. Zero dynamic stride
+        // broadcasts the first slot to BOTH pins and contact queries.
         let capacity = count * stride as usize;
-        let mut bytes = vec![0; capacity];
+        let constant = constant_batch(&batch.poses).then(|| pose_key(&batch.poses[0]));
+        let mut gpu = gpu;
+        if let Some(existing) = gpu.as_mut()
+            && constant.is_some()
+            && constant == existing.constant
+        {
+            existing.sequence = batch.sequence;
+            debug!("Rigid uniform sequence={} bytes=0", batch.sequence);
+            continue;
+        }
+        let stride = if constant.is_some() { 0 } else { stride };
+        let mut bytes = vec![0; if constant.is_some() { 64 } else { capacity }];
         let mut valid = true;
         for (pose, slot) in batch
             .poses
             .iter()
-            .zip(bytes.chunks_exact_mut(stride as usize))
+            .zip(bytes.chunks_exact_mut(stride.max(64) as usize))
         {
             if !pose.rotation.is_normalized() || !pose.translation.is_finite() {
                 valid = false;
@@ -213,8 +259,15 @@ pub(crate) fn upload(
             warn!(?entity, "invalid rigid pose");
             continue;
         }
+        debug!(
+            "Rigid uniform sequence={} bytes={}",
+            batch.sequence,
+            bytes.len()
+        );
         if let Some(mut gpu) = gpu {
             queue.write_buffer(&gpu.buffer, 0, &bytes);
+            gpu.constant = constant;
+            gpu.stride = stride;
             gpu.sequence = batch.sequence;
             continue;
         }
@@ -238,6 +291,7 @@ pub(crate) fn upload(
             buffer,
             binding,
             stride,
+            constant,
             sequence: batch.sequence,
         });
     }
