@@ -96,6 +96,24 @@ fn tangential_correction(index: u32, position: vec3<f32>, hit: QueryHit, correct
     return -tangent * min(length_cap / tangent_length, 1.0);
 }
 
+@if(RIGID_BATCH)
+@group(2) @binding(0) var<uniform> frame: mat4x4<f32>;
+
+// A rigid transform preserves signed distances. Keep the BVH in its reference
+// pose, transform only the query and the correction (not the full particle).
+@if(RIGID_BATCH)
+@compute @workgroup_size(64)
+fn rigid_contact(@builtin(global_invocation_id) invocation: vec3<u32>) {
+    let index = invocation.x;
+    if !is_movable(index) { return; }
+    let rotation = mat3x3<f32>(frame[0].xyz, frame[1].xyz, frame[2].xyz);
+    let position = particles[index].position;
+    let query = transpose(rotation) * (position - frame[3].xyz);
+    let hit = closest_hit(query);
+    let projection = project_contact(query, hit);
+    particles[index].position = position + rotation * projection.delta;
+}
+
 fn is_movable(index: u32) -> bool {
     return index < step_params.particle_count && particles[index].inv_mass > 0.0;
 }

@@ -31,7 +31,7 @@ use crate::{
         attachments as gpu_pins, bindings,
         jacobi::{JacobiLayouts, init_jacobi_pipelines},
         layout::StepParams,
-        pipeline,
+        pipeline, rigid_batch,
         tick::{self, ClothTicks},
         upload,
         vbd::init_vbd_pipelines,
@@ -79,6 +79,7 @@ impl Plugin for ClothPlugin {
                 ExtractComponentPlugin::<VbdStaticCollider>::default(),
                 ExtractResourcePlugin::<ClothTicks>::default(),
                 ExtractComponentPlugin::<PreparedCloth>::default(),
+                ExtractComponentPlugin::<crate::ClothRigidBatch>::default(),
                 ExtractComponentPlugin::<pin_targets::AttachmentTargets>::default(),
                 ExtractComponentPlugin::<pin_targets::SoftTargets>::default(),
                 ExtractComponentPlugin::<StepParams>::default(),
@@ -132,6 +133,7 @@ impl Plugin for ClothPlugin {
                 (
                     pipeline::init_integration_pipelines,
                     gpu_pins::init_attachment_pipeline,
+                    rigid_batch::init.after(gpu_pins::init_attachment_pipeline),
                     pipeline::init_colored_gs_pipelines,
                     init_jacobi_pipelines,
                     init_vbd_pipelines,
@@ -146,6 +148,7 @@ impl Plugin for ClothPlugin {
                 Render,
                 (
                     upload::upload_cloths,
+                    rigid_batch::upload,
                     gpu_pins::upload_attachment_targets,
                     gpu_pins::upload_soft_targets,
                     collider_gpu::upload_colliders,

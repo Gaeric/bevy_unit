@@ -21,3 +21,14 @@ fn apply_attachment_targets(@builtin(global_invocation_id) invocation: vec3<u32>
     let pin = targets[invocation.x];
     particles[pin.particle].position = pin.position;
 }
+
+@if(RIGID_BATCH)
+@group(1) @binding(0) var<uniform> frame: mat4x4<f32>;
+
+@if(RIGID_BATCH)
+@compute @workgroup_size(64)
+fn rigid_pins(@builtin(global_invocation_id) invocation: vec3<u32>) {
+    if invocation.x >= arrayLength(&targets) { return; }
+    let pin = targets[invocation.x];
+    particles[pin.particle].position = (frame * vec4<f32>(pin.position, 1.0)).xyz;
+}

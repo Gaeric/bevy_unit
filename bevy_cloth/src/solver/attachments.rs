@@ -26,7 +26,7 @@ use super::{
 
 #[derive(Resource)]
 pub(crate) struct AttachmentPipeline {
-    layout: BindGroupLayoutDescriptor,
+    pub(super) layout: BindGroupLayoutDescriptor,
     pub apply: CachedComputePipelineId,
 }
 
@@ -61,8 +61,8 @@ pub(crate) fn init_attachment_pipeline(
 #[derive(Component)]
 pub(crate) struct GpuAttachments {
     targets: Buffer,
-    binding: BindGroup,
-    workgroups: u32,
+    pub(super) binding: BindGroup,
+    pub(super) workgroups: u32,
 }
 
 impl GpuAttachments {

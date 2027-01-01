@@ -38,6 +38,7 @@ use super::{
     pipeline::{
         ClothContactPipeline, ClothIntegrationPipelines, ColoredGsPipelines, WORKGROUP_SIZE,
     },
+    rigid_batch::{BatchPipelines, GpuBatch},
     upload::ConstraintBindGroups,
     vbd::{VbdBindings, VbdCollider, VbdContactPipelines, VbdPipelines},
 };
@@ -236,7 +237,7 @@ pub(crate) fn simulate_cloths(
     colored_gs_pipelines: Res<ColoredGsPipelines>,
     jacobi_pipelines: Res<JacobiPipelines>,
     vbd_pipelines: Option<Res<VbdPipelines>>,
-    contact_pipeline: Res<ClothContactPipeline>,
+    (contact_pipeline, batches): (Res<ClothContactPipeline>, Res<BatchPipelines>),
     transform_pipeline: Res<ColliderTransformPipeline>,
     refit_pipeline: Res<ColliderRefitPipeline>,
     self_collision_pipeline: Res<SelfCollisionPipeline>,
@@ -258,6 +259,8 @@ pub(crate) fn simulate_cloths(
         Option<&CollisionGroup>,
         Option<&SelfCollision>,
         Option<&GpuAttachments>,
+        Option<&crate::ClothRigidBatch>,
+        Option<&GpuBatch>,
         &mut ClothSimulation,
     )>,
     (mut capture, mut timings): (Option<ResMut<RenderCapture>>, Option<ResMut<RenderTimings>>),
@@ -316,9 +319,40 @@ pub(crate) fn simulate_cloths(
         collision_group,
         self_collision,
         attachments,
+        batch,
+        gpu_batch,
         mut simulation,
     ) in &mut cloths
     {
+        let rigid = if let Some(batch) = batch {
+            let Some(gpu) = gpu_batch.filter(|g| g.sequence == batch.sequence) else {
+                continue;
+            };
+            let cursor = simulation.tick_cursor.unwrap_or(0);
+            if cursor == batch.sequence {
+                continue;
+            }
+            if !batch.follows(cursor)
+                || step_params.external_friction != 0.0
+                || !matches!(
+                    prepared.schedule,
+                    ConstraintSchedule::ColoredGs(_) | ConstraintSchedule::Jacobi(_)
+                )
+            {
+                warn!(?entity, "out-of-order or unsupported rigid batch");
+                continue;
+            }
+            let Some((pins, contact)) = cache
+                .get_compute_pipeline(batches.pins)
+                .zip(cache.get_compute_pipeline(batches.contact))
+            else {
+                continue;
+            };
+            simulation.tick_cursor = Some(cursor);
+            Some(RigidStep { gpu, pins, contact })
+        } else {
+            None
+        };
         if attachments.is_some() && apply_attachments.is_none() {
             continue;
         }
@@ -365,9 +399,19 @@ pub(crate) fn simulate_cloths(
                                 timestamp_writes: None,
                             });
                     if let (Some(binding), Some(pipelines)) = (contacts, vbd_contact) {
-                        record_timed(sample.as_mut(), &mut pass, TimingStage::StaticContact, |pass| {
-                            pipelines.record_contacts(pass, binding, &static_meshes, particle_workgroups);
-                        });
+                        record_timed(
+                            sample.as_mut(),
+                            &mut pass,
+                            TimingStage::StaticContact,
+                            |pass| {
+                                pipelines.record_contacts(
+                                    pass,
+                                    binding,
+                                    &static_meshes,
+                                    particle_workgroups,
+                                );
+                            },
+                        );
                     }
                     record_timed(sample.as_mut(), &mut pass, TimingStage::Predict, |pass| {
                         neural.predict(pass);
@@ -539,7 +583,15 @@ pub(crate) fn simulate_cloths(
             None
         };
 
+        let requested = batch.map_or(ticks.requested, |b| b.sequence);
+        if rigid.is_some()
+            && (collider_bindings.is_empty() || collider_bindings.iter().any(|c| !c.rigid))
+        {
+            warn!(?entity, "rigid batch needs ready rigid colliders");
+            continue;
+        }
         let tick = RecordTick {
+            rigid,
             buffers: cloth_buffers,
             substeps: settings.substeps,
             iterations: settings.iterations,
@@ -555,7 +607,8 @@ pub(crate) fn simulate_cloths(
             vbd_contact_refresh,
             sweep: &sweep,
         };
-        if tick_cursor < ticks.requested
+        if tick.rigid.is_none()
+            && tick_cursor < requested
             && let Some(capture) = capture.as_deref_mut()
             && let Some(ready) = capture.take_ready(entity)
             && let Some(recorder) = ready.start(
@@ -577,7 +630,7 @@ pub(crate) fn simulate_cloths(
             tick_cursor += 1;
             capture.submit(recorder.finish(context.command_encoder(), tick_cursor));
         }
-        while tick_cursor < ticks.requested {
+        while tick_cursor < requested {
             let mut sample = timings.as_deref_mut().and_then(|timings| {
                 timings.begin_tick(
                     entity,
@@ -658,7 +711,14 @@ impl TickTrace for Recorder {
     }
 }
 
+struct RigidStep<'a> {
+    gpu: &'a GpuBatch,
+    pins: &'a ComputePipeline,
+    contact: &'a ComputePipeline,
+}
+
 struct RecordTick<'a> {
+    rigid: Option<RigidStep<'a>>,
     buffers: &'a ClothBuffers,
     substeps: u32,
     iterations: u32,
@@ -676,6 +736,16 @@ struct RecordTick<'a> {
 }
 
 impl RecordTick<'_> {
+    fn rigid_contact(&self, pass: &mut ComputePass<'_>, rigid: &RigidStep, substep: u32) {
+        pass.set_pipeline(rigid.contact);
+        pass.set_bind_group(0, self.contact_binding, &[]);
+        pass.set_bind_group(2, &rigid.gpu.binding, &[substep * rigid.gpu.stride]);
+        for collider in self.collider_bindings {
+            pass.set_bind_group(1, collider.binding, &[]);
+            pass.dispatch_workgroups(self.particle_workgroups, 1, 1);
+        }
+    }
+
     fn record(
         &self,
         context: &mut RenderContext,
@@ -683,13 +753,15 @@ impl RecordTick<'_> {
         mut timing: Option<&mut TickTiming>,
     ) {
         // XPBD updates dynamic pins before stabilizing contacts.
-        let xpbd_pins = self.pins.filter(|_| self.stabilize.is_some());
+        let xpbd_pins = self
+            .pins
+            .filter(|_| self.stabilize.is_some() && self.rigid.is_none());
         if let Some((pins, pipeline)) = xpbd_pins {
             pins.record(context, pipeline);
         }
         let stabilization = self
             .stabilize
-            .filter(|_| !self.collider_bindings.is_empty());
+            .filter(|_| self.rigid.is_none() && !self.collider_bindings.is_empty());
         if let Some(normal) = stabilization {
             let mut pass = context
                 .command_encoder()
@@ -725,6 +797,17 @@ impl RecordTick<'_> {
                 label: Some("cloth substep"),
                 timestamp_writes: None,
             });
+            // Preserve the single-step order: pins, stabilization, prediction,
+            // contact, sweeps, velocity. Both contact solves use the same pose.
+            if let Some(rigid) = &self.rigid {
+                if let Some((pins, _)) = self.pins {
+                    pass.set_pipeline(rigid.pins);
+                    pass.set_bind_group(0, &pins.binding, &[]);
+                    pass.set_bind_group(1, &rigid.gpu.binding, &[substep * rigid.gpu.stride]);
+                    pass.dispatch_workgroups(pins.workgroups, 1, 1);
+                }
+                self.rigid_contact(&mut pass, rigid, substep);
+            }
             // Detect from substep input positions. All sweeps reuse these contact planes.
             if let Some(refresh) = &self.vbd_contact_refresh {
                 record_timed(
@@ -752,7 +835,9 @@ impl RecordTick<'_> {
             {
                 pins.record_in_pass(&mut pass, pipeline);
             }
-            if let Some(normal) = stabilization {
+            if let Some(rigid) = &self.rigid {
+                self.rigid_contact(&mut pass, rigid, substep);
+            } else if let Some(normal) = stabilization {
                 record_contacts(
                     &mut pass,
                     normal,

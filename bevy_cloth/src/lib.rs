@@ -20,3 +20,4 @@ pub use components::{
     SoftAttachment, VbdFiber, VbdSpring, VbdStaticCollider,
 };
 pub use plugin::ClothPlugin;
+pub use solver::rigid_batch::ClothRigidBatch;
