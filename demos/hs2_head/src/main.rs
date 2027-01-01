@@ -139,9 +139,15 @@ struct Args {
     /// Simulate the two temple curls during the realtime turn.
     #[arg(long, requires = "turn_motion")]
     dynamic_curls: bool,
+    /// Add limited secondary motion to the fringe and both face-framing locks.
+    #[arg(long, requires = "turn_motion")]
+    dynamic_fringe: bool,
     /// Diagnostic control: remove hair from shadow maps only.
     #[arg(long, requires = "turn_tick")]
     no_hair_shadow: bool,
+    /// Diagnostic only: substitute a 512x512 raw R8 head contact map on a frozen turn.
+    #[arg(long, requires = "turn_tick", conflicts_with_all = ["orbit", "turn_end"])]
+    contact_probe: Option<PathBuf>,
     /// Headless image path (default: demos/hs2_head/output/00000.png).
     #[arg(long)]
     output: Option<PathBuf>,

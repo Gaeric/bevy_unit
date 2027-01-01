@@ -145,6 +145,7 @@ pub(in crate::realtime) struct Turn {
     tail: Tail<NODES>,
     sim: Dynamics,
     curls: Option<Curls<{ curls::NODES }>>,
+    fringe: Option<fringe::Fringe>,
     local: Vec<Chain>,
     clock: crate::motion::Replay,
     pose: Pose,
@@ -165,6 +166,7 @@ impl Turn {
         Some(Self {
             sim: Dynamics::new(&tail.rest, Self::START),
             curls: None,
+            fringe: None,
             local: tail.rest.clone(),
             tail,
             clock,
@@ -191,6 +193,14 @@ impl Turn {
         Some(())
     }
 
+    pub(in crate::realtime) fn enable_fringe(&mut self, mesh: &Mesh) -> Option<()> {
+        if self.tick != 0 {
+            return None;
+        }
+        self.fringe = Some(fringe::Fringe::bind(mesh)?);
+        Some(())
+    }
+
     pub(in crate::realtime) fn seek(&mut self, mesh: &mut Mesh, tick: u32) -> Option<f64> {
         self.seek_with(mesh, tick, |sim, rest, step, gravity| {
             sim.step(rest, step.current, gravity);
@@ -208,6 +218,9 @@ impl Turn {
             if let Some(c) = &mut self.curls {
                 c.sim = Curls::initial(&c.binding);
             }
+            if let Some(f) = &mut self.fringe {
+                f.reset();
+            }
             self.clock.reset([0.0; 3]);
             self.pose = Self::START;
             self.tick = 0;
@@ -216,6 +229,9 @@ impl Turn {
         let delta = std::time::Duration::from_nanos(ns(tick) - ns(self.tick));
         self.clock.advance(delta, |step| {
             self.pose = step.current;
+            if let Some(f) = &mut self.fringe {
+                f.step(step, DT);
+            }
             if let Some(c) = &mut self.curls {
                 c.step(self.pose);
             }
@@ -225,6 +241,9 @@ impl Turn {
             }
         });
         self.tick = tick;
+        if let Some(f) = &mut self.fringe {
+            f.deform(mesh)?;
+        }
         if let Some(c) = &self.curls {
             c.deform(mesh, self.pose)?;
         }

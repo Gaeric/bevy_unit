@@ -251,6 +251,11 @@ fn setup(
             turn.enable_curls(&mesh).expect("Invalid HS2 curl binding");
             info!("Turn: dynamic curls enabled");
         }
+        if args.dynamic_fringe {
+            turn.enable_fringe(&mesh)
+                .expect("Invalid HS2 fringe binding");
+            info!("Turn: dynamic fringe enabled");
+        }
         let yaw = turn.seek(&mut mesh, tick).expect("Invalid HS2 guide");
         transform.rotation = Quat::from_rotation_y(yaw as f32);
         character.rotation = transform.rotation;
@@ -264,6 +269,23 @@ fn setup(
             args.rigid_tail, !args.no_hair_shadow
         );
     }
+    let mut contact = contact;
+    if let Some(path) = &args.contact_probe {
+        let bytes = std::fs::read(path).expect("Cannot read contact probe");
+        assert_eq!(bytes.len(), 512 * 512, "Expected 512x512 R8 probe");
+        contact.data = Some(bytes);
+        info!("Contact probe: {}", path.display());
+    }
+    #[cfg(debug_assertions)]
+    let contact = if let Some(path) = std::env::var_os("HS2_PROBE_CONTACT_R8") {
+        let bytes = std::fs::read(path).expect("contact probe");
+        assert_eq!(bytes.len(), 512 * 512);
+        let mut probe = contact;
+        probe.data = Some(bytes);
+        probe
+    } else {
+        contact
+    };
     commands.insert_resource(Contact(images.add(contact)));
     info!(
         "Realtime hair: {} vertices, {} triangles, {} payload bytes",
