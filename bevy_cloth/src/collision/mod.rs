@@ -1,4 +1,6 @@
 mod bvh;
+#[cfg(test)]
+mod bvh_probe;
 pub(crate) mod gpu;
 pub(crate) mod motion;
 mod prepare;
