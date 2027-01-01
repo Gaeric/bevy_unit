@@ -83,11 +83,68 @@ impl<const N: usize> Dynamics<N> {
     }
 }
 
+pub(super) struct Curls<const N: usize> {
+    pub(super) binding: Tail<N>,
+    sim: Dynamics<N>,
+}
+
+impl<const N: usize> Curls<N> {
+    pub(super) fn bind(mesh: &Mesh) -> Option<Self> {
+        let binding = curls::bind(mesh)?;
+        let sim = Self::initial(&binding);
+        Some(Self { binding, sim })
+    }
+
+    fn initial(binding: &Tail<N>) -> Dynamics<N> {
+        Dynamics {
+            // Match the pinned parameter interval [0,1/6] on both representations.
+            pinned: 1 + (N - 1) / 6,
+            drag_rate: 11.0,
+            tip_stiffness: 720.0,
+            root_extra: 4200.0,
+            ..Dynamics::new(&binding.rest, Turn::START)
+        }
+    }
+
+    pub(super) fn step(&mut self, pose: Pose) {
+        let gravity = loaded_gravity(DQuat::from_rotation_y(pose.yaw_rad));
+        self.sim.step(&self.binding.rest, pose, gravity);
+        if N == curls::NODES {
+            // Project the backbone onto one smooth bending mode. The free
+            // tip predicts the transverse amplitude. Linear slope gives a
+            // quadratic displacement, clamped at the last pinned knot.
+            let pin = self.sim.pinned - 1;
+            for (lock, rest) in self.binding.rest.iter().enumerate() {
+                let x = &mut self.sim.positions[lock];
+                let v = &mut self.sim.velocities[lock];
+                let axis = target(pose, rest[N - 1]) - x[pin];
+                let offset = (x[N - 1] - x[pin]).reject_from(axis);
+                for i in pin + 1..N {
+                    let old = x[i] - v[i] * DT;
+                    let midpoint = (i - pin) as f64 - 0.5;
+                    let slope = 2.0 * midpoint / (N - 1 - pin) as f64;
+                    let direction = (axis + slope * offset).normalize();
+                    x[i] = x[i - 1] + direction * self.sim.lengths[lock][i];
+                    v[i] = (x[i] - old) / DT;
+                }
+            }
+        }
+    }
+
+    pub(super) fn deform(&self, mesh: &mut Mesh, pose: Pose) -> Option<()> {
+        let inverse = DQuat::from_rotation_y(-pose.yaw_rad);
+        let origin = DVec3::from_array(pose.translation_m);
+        let local = [0, 1].map(|i| self.sim.positions[i].map(|p| inverse * (p - origin)));
+        self.binding.deform(mesh, &local, DQuat::IDENTITY)
+    }
+}
+
 /// Keep the solver in world metres. Convert only a scratch copy to mesh space.
 #[derive(bevy::prelude::Component)]
 pub(in crate::realtime) struct Turn {
     tail: Tail<NODES>,
     sim: Dynamics,
+    curls: Option<Curls<{ curls::NODES }>>,
     local: Vec<Chain>,
     clock: crate::motion::Replay,
     pose: Pose,
@@ -107,6 +164,7 @@ impl Turn {
         let clock = Replay::new(Motion::Turn, std::num::NonZeroU32::new(SUBSTEPS)?, [0.0; 3]);
         Some(Self {
             sim: Dynamics::new(&tail.rest, Self::START),
+            curls: None,
             local: tail.rest.clone(),
             tail,
             clock,
@@ -125,6 +183,14 @@ impl Turn {
         );
     }
 
+    pub(in crate::realtime) fn enable_curls(&mut self, mesh: &Mesh) -> Option<()> {
+        if self.tick != 0 {
+            return None;
+        }
+        self.curls = Some(Curls::bind(mesh)?);
+        Some(())
+    }
+
     pub(in crate::realtime) fn seek(&mut self, mesh: &mut Mesh, tick: u32) -> Option<f64> {
         self.seek_with(mesh, tick, |sim, rest, step, gravity| {
             sim.step(rest, step.current, gravity);
@@ -139,6 +205,9 @@ impl Turn {
     ) -> Option<f64> {
         if tick < self.tick {
             self.sim = Dynamics::new(&self.tail.rest, Self::START);
+            if let Some(c) = &mut self.curls {
+                c.sim = Curls::initial(&c.binding);
+            }
             self.clock.reset([0.0; 3]);
             self.pose = Self::START;
             self.tick = 0;
@@ -147,12 +216,18 @@ impl Turn {
         let delta = std::time::Duration::from_nanos(ns(tick) - ns(self.tick));
         self.clock.advance(delta, |step| {
             self.pose = step.current;
+            if let Some(c) = &mut self.curls {
+                c.step(self.pose);
+            }
             if !self.rigid {
                 let gravity = loaded_gravity(DQuat::from_rotation_y(self.pose.yaw_rad));
                 advance(&mut self.sim, &self.tail.rest, step, gravity);
             }
         });
         self.tick = tick;
+        if let Some(c) = &self.curls {
+            c.deform(mesh, self.pose)?;
+        }
         if !self.rigid {
             let inverse = DQuat::from_rotation_y(-self.pose.yaw_rad);
             for (dst, src) in self.local.iter_mut().zip(&self.sim.positions) {

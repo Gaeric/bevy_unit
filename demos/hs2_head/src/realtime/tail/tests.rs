@@ -203,6 +203,72 @@ fn continuous_replay_matches_seek_and_reset() {
 }
 
 #[test]
+fn curl_replay_preserves_tail_and_resets() {
+    use clap::Parser;
+    assert!(crate::Args::try_parse_from(["demo", "--dynamic-curls"]).is_err());
+    let (source, _) = decode(&read_asset()).unwrap();
+    let mut mesh = source.clone();
+    let mut player = dynamics::Turn::bind(&source, false).unwrap();
+    player.enable_curls(&source).unwrap();
+    let mut control = dynamics::Turn::bind(&source, false).unwrap();
+    let mut reference = source.clone();
+    let curl = 12134..15276;
+    for tick in 0..=120 {
+        let yaw = player.seek(&mut mesh, tick).unwrap();
+        if tick <= 30 {
+            unchanged(&source, &mesh);
+        }
+        if matches!(tick, 33 | 60 | 64 | 120) {
+            assert_eq!(control.seek(&mut reference, tick), Some(yaw));
+            unchanged_payload(&source, &mesh);
+            for id in (0..curl.start).chain(curl.end..source.count_vertices()) {
+                let a = vertex(&mesh, id);
+                let b = vertex(&reference, id);
+                assert_eq!(
+                    (a.position, a.normal, a.tangent),
+                    (b.position, b.normal, b.tangent)
+                );
+            }
+            let mut single = dynamics::Turn::bind(&source, false).unwrap();
+            single.enable_curls(&source).unwrap();
+            let mut other = source.clone();
+            assert_eq!(single.seek(&mut other, tick), Some(yaw));
+            unchanged(&mesh, &other);
+        }
+    }
+    player.seek(&mut mesh, 0).unwrap();
+    unchanged(&source, &mesh);
+    player.seek(&mut mesh, 120).unwrap();
+    control.seek(&mut reference, 0).unwrap();
+    control.enable_curls(&reference).unwrap();
+    control.seek(&mut reference, 120).unwrap();
+    unchanged(&mesh, &reference);
+}
+
+#[test]
+fn curl_ribbons_follow_groom_parameter() {
+    let (mut mesh, _) = decode(&read_asset()).unwrap();
+    let binding = curls::bind::<7>(&mesh).unwrap();
+    for side in 0..2 {
+        let start = side * 1571;
+        for (j, t) in [
+            (819, 0.0),
+            (1123, 16.0 / 75.0),
+            (1363, 50.0 / 75.0),
+            (1570, 1.0),
+        ] {
+            let b = binding.bindings[start + j];
+            assert!(((b.segment as f64 + b.weight) / 6.0 - t).abs() < 1e-12);
+        }
+    }
+    let Float32x3(p) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION).unwrap() else {
+        panic!()
+    };
+    p[12134 + 8][0] += 0.001;
+    assert!(curls::bind::<7>(&mesh).is_none());
+}
+
+#[test]
 fn original_rings() {
     exercise::<29>();
 }

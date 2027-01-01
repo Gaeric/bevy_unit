@@ -247,6 +247,10 @@ fn setup(
             turn.smooth_start();
             info!("Turn: smooth 60 degrees");
         }
+        if args.dynamic_curls {
+            turn.enable_curls(&mesh).expect("Invalid HS2 curl binding");
+            info!("Turn: dynamic curls enabled");
+        }
         let yaw = turn.seek(&mut mesh, tick).expect("Invalid HS2 guide");
         transform.rotation = Quat::from_rotation_y(yaw as f32);
         character.rotation = transform.rotation;

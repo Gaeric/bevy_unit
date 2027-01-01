@@ -55,6 +55,7 @@ enum View {
     Profile,
     Crown,
     Curl,
+    CurlTurn,
     Eyes,
     Oblique,
     Ear,
@@ -135,6 +136,9 @@ struct Args {
     /// Rigid control at exactly the same turn pose, without ponytail simulation.
     #[arg(long, requires = "turn_tick")]
     rigid_tail: bool,
+    /// Simulate the two temple curls during the realtime turn.
+    #[arg(long, requires = "turn_motion")]
+    dynamic_curls: bool,
     /// Diagnostic control: remove hair from shadow maps only.
     #[arg(long, requires = "turn_tick")]
     no_hair_shadow: bool,
@@ -269,6 +273,7 @@ fn setup_camera(mut commands: Commands, args: Res<Args>, mut images: ResMut<Asse
         View::Profile => (Vec3::new(0.0, 19.04, 0.0), 71.0, 9.0, -1.20, 18.0),
         View::Crown => (Vec3::new(0.0, 19.89, -0.22), 27.0, 9.0, 1.55, 9.8),
         View::Curl => (Vec3::new(0.815, 18.39, -0.05), 65.0, 6.5, -0.60, 15.0),
+        View::CurlTurn => (Vec3::new(0.61, 18.43, -0.35), 106.0, 7.0, -0.25, 15.5),
         View::Eyes => (Vec3::new(0.0, 18.90, 0.65), 0.0, 6.0, 0.0, 7.0),
         View::Oblique => (Vec3::new(0.12, 18.90, 0.68), 42.0, 6.0, 0.03, 6.5),
         View::Ear => (Vec3::new(0.05, 18.74, 0.10), 66.0, 9.0, -1.15, 11.5),
