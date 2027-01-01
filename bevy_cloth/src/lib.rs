@@ -19,5 +19,6 @@ pub use components::{
     CollisionGroup, DynamicAttachment, FiberDirection, FixedAttachment, MeshCollider,
     SoftAttachment, VbdFiber, VbdSpring, VbdStaticCollider,
 };
+pub use output::mapping::ClothRenderMap;
 pub use plugin::ClothPlugin;
 pub use solver::rigid_batch::{ClothRigidBatch, ClothRigidSync};

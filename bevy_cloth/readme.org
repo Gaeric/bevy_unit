@@ -46,6 +46,15 @@
 
   =cargo test --locked -p bevy_cloth --test rigid_sync -- --ignored= 检查延迟碰撞体、重复/跳号和延迟发布的实际 Mesh。[[file:../demos/hs2_head/PHYSICS.md][HS2 R3]]：=cargo run --locked -p hs2_head --features bevy_cloth -- --orbit --view motion --play-turn --live-skirt= ，P 暂停/恢复，空格重建并预热 45 tick。软件 Vulkan 已测功能，不是实机性能结论。
 
+  可选分缝输出：创建 =Cloth= 时加 =bevy_cloth::ClothRenderMap { target, world_from_simulation, render_to_particle }= 。
+  求解实体的 =Mesh3d= 仍一顶点一粒子；=target= 指向持有独占渲染 Mesh 的另一实体，动态边界需自行处理（示例用 =NoFrustumCulling= ）。
+  两网格均须已加载、CPU 可读、TriangleList 有索引；目标需未压缩的 POSITION/NORMAL/TANGENT。每个渲染顶点给一个粒子 ID，
+  覆盖全部粒子，同 ID 的静止位置相同，映射后逐索引等于求解网格；不自动焊接。运行中可移动目标，换 Mesh 或映射需重建。
+  输出用目标全局逆变换乘 =world_from_simulation= （同单位同世界用 =Mat4::IDENTITY= ）。每个渲染顶点一个线程，按粒子 CSR 收集面积法线，
+  用目标局部静止到当前法线的最短弧旋转作者法线与切线 XYZ；退化时保留静止方向。不重算 UV 切线空间，不写 W、UV 或索引。
+  每个分缝顶点一次上传 48 字节静止数据，重复顶点重复收集；无映射时共用管线和一个 48 字节占位绑定，仍仅写原网格位置和几何法线。
+  [[file:../demos/hs2_head/PHYSICS.md][HS2 R4]]：=cargo test --locked -p hs2_head --features bevy_cloth split_output_gpu -- --ignored --nocapture= 对照普通路径读回 1,113 → 1,135 顶点，需本地资产和计算设备。
+
   XPBD 可选 =ClothAirDrag { rate: 30.0 }=，初始化读取有限非负的速度衰减率（1/s）。
   准备阶段把 =1-exp(-rate*dt)= 存入原先保留的 =gravity.w=；预测时先衰减自由粒子的世界速度再加重力。
   省略时衰减为零，不增加 dispatch。会减慢整体运动，不等于材料内阻尼；示例值未作实物标定。

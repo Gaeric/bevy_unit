@@ -467,6 +467,7 @@ pub(super) fn prepare_mesh(
         self_collision,
         normal_offsets,
         normal_pairs,
+        render_map: None,
     })
 }
 

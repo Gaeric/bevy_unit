@@ -20,6 +20,8 @@ pub(crate) fn prepare_added_cloths(
     meshes: Res<Assets<Mesh>>,
     time: Res<Time<Fixed>>,
     transforms: Query<&GlobalTransform>,
+    maps: Query<&crate::ClothRenderMap>,
+    targets: Query<&Mesh3d>,
     cloths: Query<
         (
             Entity,
@@ -117,6 +119,27 @@ pub(crate) fn prepare_added_cloths(
                 continue;
             }
         };
+        if let Ok(map) = maps.get(entity) {
+            let Some((id, target)) = targets
+                .get(map.target)
+                .ok()
+                .and_then(|handle| meshes.get(&handle.0).map(|target| (handle.id(), target)))
+            else {
+                warn!(?entity, "missing split output mesh");
+                continue;
+            };
+            if id == mesh_handle.id() {
+                warn!(?entity, "split output needs a separate mesh");
+                continue;
+            }
+            match map.prepare(mesh, target, id) {
+                Ok(data) => prepared.render_map = Some(data),
+                Err(error) => {
+                    warn!(?entity, %error, "split output preparation failed");
+                    continue;
+                }
+            }
+        }
         let (stretch_colors, bend_colors, vertex_colors) = match &prepared.schedule {
             ConstraintSchedule::ColoredGs(gs) => (gs.stretch_colors.len(), gs.bend_colors.len(), 0),
             ConstraintSchedule::Jacobi(_) | ConstraintSchedule::TinyNedoV3 { .. } => (0, 0, 0),

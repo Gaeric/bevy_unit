@@ -8,6 +8,19 @@ struct OutputVertexParams {
     stride_words: u32,
     position_offset_words: u32,
     normal_offset_words: u32,
+    vertex_count: u32,
+    tangent_offset_words: u32,
+    mapped: u32,
+    padding: u32,
+};
+
+struct SplitVertex {
+    axis: vec3<f32>,
+    particle: u32,
+    normal: vec3<f32>,
+    pad: f32,
+    tangent: vec3<f32>,
+    pad2: f32,
 };
 
 @group(0) @binding(0)
@@ -29,13 +42,37 @@ var<uniform> vertex_params: OutputVertexParams;
 @group(0) @binding(5)
 var<storage, read_write> output_vertices: array<f32>;
 
+@group(0) @binding(6)
+var<storage, read> split_vertices: array<SplitVertex>;
+
+// Shortest arc in target local space, including glam's near-parallel cutoffs.
+fn arc(a: vec3<f32>, b: vec3<f32>) -> vec4<f32> {
+    let d = dot(a, b);
+    if d > 0.99999976158 || dot(b, b) == 0.0 {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    if d < -0.99999976158 {
+        let s = select(-1.0, 1.0, a.z >= 0.0);
+        let k = -a.y / (s + a.z);
+        return vec4<f32>(a.x * k, s + a.y * k, -a.y, 0.0);
+    }
+    return normalize(vec4<f32>(cross(a, b), 1.0 + d));
+}
+
+fn rotate_frame(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+}
+
 @compute @workgroup_size(64)
 fn output_mesh(@builtin(global_invocation_id) invocation: vec3<u32>) {
-    let index = invocation.x;
-    if index >= arrayLength(&particles) {
+    let vertex = invocation.x;
+    if vertex >= vertex_params.vertex_count {
         return;
     }
-
+    var index = vertex;
+    if vertex_params.mapped != 0u {
+        index = split_vertices[vertex].particle;
+    }
     let world_position = particles[index].position;
 
     // Gather oriented, area-weighted face normals in world space.
@@ -71,7 +108,18 @@ fn output_mesh(@builtin(global_invocation_id) invocation: vec3<u32>) {
     }
 
     let vertex_base =
-        (vertex_params.vertex_start + index) * vertex_params.stride_words;
+        (vertex_params.vertex_start + vertex) * vertex_params.stride_words;
+    if vertex_params.mapped != 0u {
+        let rest = split_vertices[vertex];
+        let q = arc(rest.axis, local_normal);
+        local_normal = rotate_frame(q, rest.normal);
+        let tangent = rotate_frame(q, rest.tangent);
+        let base = vertex_base + vertex_params.tangent_offset_words;
+        output_vertices[base] = tangent.x;
+        output_vertices[base + 1u] = tangent.y;
+        output_vertices[base + 2u] = tangent.z;
+        // Never overwrite tangent.w, UVs or other authored channels.
+    }
     let position_base = vertex_base + vertex_params.position_offset_words;
     let normal_base = vertex_base + vertex_params.normal_offset_words;
 

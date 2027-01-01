@@ -26,7 +26,7 @@ pub(crate) struct ClothOutputBindGroup {
     pub vertex_buffer: BufferId,
 }
 
-/// Output-only interface matching the six bindings in output.wesl.
+/// Output-only interface matching the seven bindings in output.wesl.
 #[derive(Resource)]
 pub(crate) struct ClothOutputBindGroupLayout {
     pub descriptor: BindGroupLayoutDescriptor,
@@ -58,6 +58,13 @@ impl ClothOutputBindGroupLayout {
                             ),
                         ),
                         (5, storage_buffer_sized(false, NonZeroU64::new(4))),
+                        (
+                            6,
+                            storage_buffer_read_only_sized(
+                                false,
+                                NonZeroU64::new(size_of::<super::mapping::SplitVertex>() as u64),
+                            ),
+                        ),
                     ),
                 ),
             ),
@@ -84,6 +91,7 @@ impl ClothOutputBindGroupLayout {
                 (3, output_buffers.local_from_world.as_entire_binding()),
                 (4, output_buffers.vertex_params.as_entire_binding()),
                 (5, vertices.as_entire_binding()),
+                (6, output_buffers.split.as_entire_binding()),
             )),
         );
 

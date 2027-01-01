@@ -18,12 +18,13 @@ use bevy::{
 use bytemuck::{Pod, Zeroable};
 
 pub(crate) mod bindings;
+pub(crate) mod mapping;
 pub(crate) mod pipeline;
 
 use crate::{
     debug::timing::{OutputTiming, RenderTimings},
     prepare::PreparedCloth,
-    solver::{gpu::ClothBuffers, layout::StepParams, pipeline::WORKGROUP_SIZE},
+    solver::{gpu::ClothBuffers, pipeline::WORKGROUP_SIZE},
 };
 
 use self::{
@@ -39,10 +40,27 @@ pub(crate) struct OutputVertexParams {
     pub stride_words: u32,
     pub position_offset_words: u32,
     pub normal_offset_words: u32,
+    pub vertex_count: u32,
+    pub tangent_offset_words: u32,
+    pub mapped: u32,
+    _pad: u32,
 }
 
 impl OutputVertexParams {
-    fn new(mesh: &RenderMesh, vertex_start: u32) -> Self {
+    fn new(mesh: &RenderMesh, vertex_start: u32, mapped: bool) -> Self {
+        let tangent_offset_words = if mapped {
+            let layout = mesh
+                .layout
+                .0
+                .get_layout(&[Mesh::ATTRIBUTE_TANGENT.at_shader_location(0)])
+                .expect("split output requires TANGENT");
+            let tangent = &layout.attributes[0];
+            assert_eq!(tangent.format, VertexFormat::Float32x4);
+            assert_eq!(tangent.offset % 4, 0);
+            (tangent.offset / 4) as u32
+        } else {
+            0
+        };
         let layout = mesh
             .layout
             .0
@@ -71,6 +89,10 @@ impl OutputVertexParams {
             stride_words: (layout.array_stride / 4) as u32,
             position_offset_words: (position.offset / 4) as u32,
             normal_offset_words: (normal.offset / 4) as u32,
+            vertex_count: mesh.vertex_count,
+            tangent_offset_words,
+            mapped: mapped.into(),
+            _pad: 0,
         }
     }
 }
@@ -82,6 +104,7 @@ pub(crate) struct ClothOutputBuffers {
     pub normal_pairs: Buffer,
     pub local_from_world: Buffer,
     pub vertex_params: Buffer,
+    split: Buffer,
 }
 
 impl ClothOutputBuffers {
@@ -92,6 +115,16 @@ impl ClothOutputBuffers {
         params: &OutputVertexParams,
     ) -> Self {
         Self {
+            split: device.create_buffer_with_data(&BufferInitDescriptor {
+                label: Some("cloth split rest frames"),
+                contents: prepared
+                    .render_map
+                    .as_ref()
+                    .map_or(&[0; size_of::<mapping::SplitVertex>()][..], |map| {
+                        bytemuck::cast_slice(&map.vertices)
+                    }),
+                usage: BufferUsages::STORAGE,
+            }),
             normal_offsets: device.create_buffer_with_data(&BufferInitDescriptor {
                 label: Some("xpbd normal offsets"),
                 contents: bytemuck::cast_slice(&prepared.normal_offsets),
@@ -125,13 +158,34 @@ pub(crate) struct ClothOutputInput {
 
 pub(crate) fn extract_output_inputs(
     mut commands: Commands,
-    cloths: Extract<Query<(RenderEntity, &Mesh3d, &GlobalTransform), With<PreparedCloth>>>,
+    cloths: Extract<Query<(RenderEntity, &Mesh3d, &GlobalTransform, &PreparedCloth)>>,
+    targets: Extract<Query<(&Mesh3d, &GlobalTransform)>>,
 ) {
-    for (entity, mesh, transform) in &cloths {
-        commands.entity(entity).insert(ClothOutputInput {
-            mesh: mesh.0.id(),
-            local_from_world: transform.to_matrix().inverse(),
-        });
+    for (entity, mesh, transform, prepared) in &cloths {
+        let input = if let Some(map) = &prepared.render_map {
+            targets.get(map.target).ok().and_then(|(target, world)| {
+                let local_from_world = world.to_matrix().inverse() * map.world_from_simulation;
+                (target.id() == map.mesh && local_from_world.is_finite()).then_some(
+                    ClothOutputInput {
+                        mesh: map.mesh,
+                        local_from_world,
+                    },
+                )
+            })
+        } else {
+            Some(ClothOutputInput {
+                mesh: mesh.id(),
+                local_from_world: transform.to_matrix().inverse(),
+            })
+        };
+        if let Some(input) = input {
+            commands.entity(entity).insert(input);
+        } else {
+            // No stale writes or rigid receipts when the target disappears.
+            commands
+                .entity(entity)
+                .remove::<(ClothOutputInput, ClothOutputBindGroup)>();
+        }
     }
 }
 
@@ -150,19 +204,25 @@ pub(crate) fn prepare_output_data(
             continue;
         };
 
-        let particle_count = prepared.particles.len();
-
-        if mesh.vertex_count as usize != particle_count
-            || (slice.range.end - slice.range.start) as usize != particle_count
+        let count = prepared
+            .render_map
+            .as_ref()
+            .map_or(prepared.particles.len(), |map| map.vertices.len());
+        let mapped = prepared.render_map.is_some();
+        let limits = device.limits();
+        let max_split =
+            limits.max_storage_buffer_binding_size as usize / size_of::<mapping::SplitVertex>();
+        let groups = mesh.vertex_count.div_ceil(WORKGROUP_SIZE);
+        if mesh.vertex_count as usize != count
+            || slice.range.len() != count
+            || groups > limits.max_compute_workgroups_per_dimension
+            || (mapped && count > max_split)
         {
-            warn!(
-                ?entity,
-                "XPBD output allocation does not match the particle count"
-            );
+            warn!(?entity, count, "invalid cloth output allocation");
             continue;
         }
 
-        let params = OutputVertexParams::new(mesh, slice.range.start);
+        let params = OutputVertexParams::new(mesh, slice.range.start, mapped);
         let output_buffers = ClothOutputBuffers::new(&device, prepared, input, &params);
 
         commands.entity(entity).insert((output_buffers, params));
@@ -213,11 +273,15 @@ pub(crate) fn prepare_output_bind_groups(
         &ClothOutputInput,
         &ClothBuffers,
         &ClothOutputBuffers,
+        &OutputVertexParams,
         Option<&ClothOutputBindGroup>,
     )>,
 ) {
-    for (entity, input, cloth_buffers, output_buffers, binding) in &cloths {
-        let Some(slice) = allocator.mesh_vertex_slice(&input.mesh) else {
+    for (entity, input, cloth_buffers, output_buffers, params, binding) in &cloths {
+        let Some(slice) = allocator
+            .mesh_vertex_slice(&input.mesh)
+            .filter(|slice| slice.range.len() == params.vertex_count as usize)
+        else {
             if binding.is_some() {
                 commands.entity(entity).remove::<ClothOutputBindGroup>();
             }
@@ -254,7 +318,7 @@ pub(crate) fn output_cloths<const BEFORE_SOLVE: bool>(
         Entity,
         &ClothOutputInput,
         &ClothOutputBindGroup,
-        &StepParams,
+        &OutputVertexParams,
         &crate::solver::tick::ClothSimulation,
         Option<&crate::ClothRigidSync>,
     )>,
@@ -264,7 +328,7 @@ pub(crate) fn output_cloths<const BEFORE_SOLVE: bool>(
         return;
     };
 
-    for (entity, input, binding, step, simulation, sync) in &cloths {
+    for (entity, input, binding, params, simulation, sync) in &cloths {
         if BEFORE_SOLVE != sync.is_some()
             || sync.is_some_and(|s| !s.visible(simulation.tick_cursor.unwrap_or(0)))
         {
@@ -273,7 +337,7 @@ pub(crate) fn output_cloths<const BEFORE_SOLVE: bool>(
         let Some(slice) = allocator.mesh_vertex_slice(&input.mesh) else {
             continue;
         };
-        if binding.vertex_buffer != slice.buffer.id() || step.particle_count == 0 {
+        if binding.vertex_buffer != slice.buffer.id() || params.vertex_count == 0 {
             continue;
         }
 
@@ -289,7 +353,7 @@ pub(crate) fn output_cloths<const BEFORE_SOLVE: bool>(
             });
             pass.set_pipeline(output_pipeline);
             pass.set_bind_group(0, &binding.bind_group, &[]);
-            pass.dispatch_workgroups(step.particle_count.div_ceil(WORKGROUP_SIZE), 1, 1);
+            pass.dispatch_workgroups(params.vertex_count.div_ceil(WORKGROUP_SIZE), 1, 1);
         }
         if let (Some(timings), Some(sample)) = (timings.as_deref_mut(), sample) {
             timings.finish_output(sample, encoder);

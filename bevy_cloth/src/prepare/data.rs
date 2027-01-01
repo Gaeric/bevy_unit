@@ -83,4 +83,6 @@ pub(crate) struct PreparedCloth {
 
     /// Oriented neighbor pairs [a, b] for gathering cross(p[a] - p[i], p[b] - p[i]).
     pub normal_pairs: Vec<[u32; 2]>,
+
+    pub render_map: Option<crate::output::mapping::PreparedRenderMap>,
 }
