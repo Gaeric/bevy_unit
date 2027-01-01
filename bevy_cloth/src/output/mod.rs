@@ -243,8 +243,9 @@ pub(crate) fn prepare_output_bind_groups(
     }
 }
 
-/// Write the final particle state into the current mesh allocation once per frame.
-pub(crate) fn output_cloths(
+/// Single-flight streams present the acknowledged state before the next solve;
+/// ordinary cloths keep writing their latest state after simulation.
+pub(crate) fn output_cloths<const BEFORE_SOLVE: bool>(
     mut context: RenderContext,
     cache: Res<PipelineCache>,
     pipeline: Res<ClothOutputPipeline>,
@@ -254,6 +255,8 @@ pub(crate) fn output_cloths(
         &ClothOutputInput,
         &ClothOutputBindGroup,
         &StepParams,
+        &crate::solver::tick::ClothSimulation,
+        Option<&crate::ClothRigidSync>,
     )>,
     mut timings: Option<ResMut<RenderTimings>>,
 ) {
@@ -261,7 +264,12 @@ pub(crate) fn output_cloths(
         return;
     };
 
-    for (entity, input, binding, step) in &cloths {
+    for (entity, input, binding, step, simulation, sync) in &cloths {
+        if BEFORE_SOLVE != sync.is_some()
+            || sync.is_some_and(|s| !s.visible(simulation.tick_cursor.unwrap_or(0)))
+        {
+            continue;
+        }
         let Some(slice) = allocator.mesh_vertex_slice(&input.mesh) else {
             continue;
         };

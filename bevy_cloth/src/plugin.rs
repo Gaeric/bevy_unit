@@ -80,6 +80,7 @@ impl Plugin for ClothPlugin {
                 ExtractResourcePlugin::<ClothTicks>::default(),
                 ExtractComponentPlugin::<PreparedCloth>::default(),
                 ExtractComponentPlugin::<crate::ClothRigidBatch>::default(),
+                ExtractComponentPlugin::<crate::ClothRigidSync>::default(),
                 ExtractComponentPlugin::<pin_targets::AttachmentTargets>::default(),
                 ExtractComponentPlugin::<pin_targets::SoftTargets>::default(),
                 ExtractComponentPlugin::<StepParams>::default(),
@@ -167,9 +168,10 @@ impl Plugin for ClothPlugin {
                     collider_transform::transform_collider_vertices,
                     collider_refit::refit_colliders.after(ComputeSkinningSystems),
                     prepare_contact_motion,
+                    output::output_cloths::<true>,
                     tick::simulate_cloths,
                     report_self_collision_stats,
-                    output::output_cloths,
+                    output::output_cloths::<false>,
                 )
                     .chain()
                     .in_set(RenderGraphSystems::Render)

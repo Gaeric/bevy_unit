@@ -15,7 +15,13 @@ use bevy::{
         renderer::{RenderDevice, RenderQueue},
     },
 };
-use std::num::NonZeroU64;
+use std::{
+    num::NonZeroU64,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use super::{attachments::AttachmentPipeline, bindings::ContactBindGroupLayout};
 
@@ -32,9 +38,79 @@ pub struct ClothRigidBatch {
     pub poses: Vec<Isometry3d>,
 }
 
+/// Optional single-flight mailbox. Spawn a fresh one with each rigid batch.
+/// Extraction copies the presentation cursor but shares the recording receipt.
+/// Never clone across cloths. Hold each request until recorded. Present its
+/// matching pose before (or in the same frame as) submitting the next one.
+#[derive(Component, Clone, Default, ExtractComponent)]
+#[extract_app(RenderApp)]
+#[extract_component_filter(Changed<ClothRigidSync>)]
+pub struct ClothRigidSync {
+    recorded: Arc<AtomicU64>,
+    presented: u64,
+}
+
+impl ClothRigidSync {
+    /// Last tick encoded by the render world, NOT a GPU fence or a readback.
+    pub fn recorded(&self) -> u64 {
+        self.recorded.load(Ordering::Acquire)
+    }
+
+    /// Publish with the matching character pose. No speculative mesh writes.
+    pub fn present(&mut self, sequence: u64) -> bool {
+        if self.recorded() != sequence || sequence < self.presented {
+            return false;
+        }
+        self.presented = sequence;
+        true
+    }
+
+    pub(crate) fn visible(&self, cursor: u64) -> bool {
+        self.presented == cursor
+    }
+
+    pub(crate) fn acknowledge(&self, cursor: u64) {
+        self.recorded.store(cursor, Ordering::Release);
+    }
+}
+
 impl ClothRigidBatch {
     pub(crate) fn follows(&self, cursor: u64) -> bool {
         cursor.checked_add(1) == Some(self.sequence)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_without_double_record_or_early_presentation() {
+        let mut main = ClothRigidSync::default();
+        let render = main.clone();
+        let mut batch = ClothRigidBatch {
+            sequence: 1,
+            poses: vec![Isometry3d::IDENTITY],
+        };
+        let mut cursor = 0;
+        for ready in [false, false, true, true] {
+            if !ready {
+                assert!(batch.follows(cursor));
+                assert!(!main.present(1));
+            } else if batch.follows(cursor) {
+                cursor += 1;
+                render.acknowledge(cursor);
+            }
+        }
+        assert_eq!(cursor, 1);
+        assert!(!render.visible(1));
+        assert!(main.present(1));
+        assert!(main.clone().visible(1));
+        batch.sequence = 3;
+        assert!(!batch.follows(cursor));
+        assert!(!main.present(3));
+        assert!(!main.present(0));
+        assert_eq!(ClothRigidSync::default().recorded(), 0);
     }
 }
 

@@ -237,7 +237,11 @@ pub(crate) fn simulate_cloths(
     colored_gs_pipelines: Res<ColoredGsPipelines>,
     jacobi_pipelines: Res<JacobiPipelines>,
     vbd_pipelines: Option<Res<VbdPipelines>>,
-    (contact_pipeline, batches): (Res<ClothContactPipeline>, Res<BatchPipelines>),
+    (contact_pipeline, batches, output): (
+        Res<ClothContactPipeline>,
+        Res<BatchPipelines>,
+        Res<crate::output::pipeline::ClothOutputPipeline>,
+    ),
     transform_pipeline: Res<ColliderTransformPipeline>,
     refit_pipeline: Res<ColliderRefitPipeline>,
     self_collision_pipeline: Res<SelfCollisionPipeline>,
@@ -261,6 +265,10 @@ pub(crate) fn simulate_cloths(
         Option<&GpuAttachments>,
         Option<&crate::ClothRigidBatch>,
         Option<&GpuBatch>,
+        (
+            Option<&crate::ClothRigidSync>,
+            Has<crate::output::bindings::ClothOutputBindGroup>,
+        ),
         &mut ClothSimulation,
     )>,
     (mut capture, mut timings): (Option<ResMut<RenderCapture>>, Option<ResMut<RenderTimings>>),
@@ -321,10 +329,18 @@ pub(crate) fn simulate_cloths(
         attachments,
         batch,
         gpu_batch,
+        (sync, bound),
         mut simulation,
     ) in &mut cloths
     {
         let rigid = if let Some(batch) = batch {
+            if let Some(sync) = sync
+                && (!bound
+                    || cache.get_compute_pipeline(output.output_mesh).is_none()
+                    || !sync.visible(simulation.tick_cursor.unwrap_or(0)))
+            {
+                continue;
+            }
             let Some(gpu) = gpu_batch.filter(|g| g.sequence == batch.sequence) else {
                 continue;
             };
@@ -657,6 +673,13 @@ pub(crate) fn simulate_cloths(
         }
 
         simulation.tick_cursor = Some(tick_cursor);
+        if batch.is_some()
+            && let Some(sync) = sync
+        {
+            // All readiness gates precede recording. Never acknowledge a skipped tick.
+            sync.acknowledge(tick_cursor);
+            debug!(?entity, "Rigid batch recorded sequence={tick_cursor}");
+        }
     }
 }
 
