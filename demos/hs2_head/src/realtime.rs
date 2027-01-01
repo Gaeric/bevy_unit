@@ -10,6 +10,7 @@ use bevy::{
 };
 use std::path::Path;
 
+mod skirt;
 mod tail;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -39,6 +40,15 @@ pub(crate) struct TurnTick(pub u32);
 pub fn install(app: &mut App) {
     app.add_plugins(MaterialPlugin::<Hair>::default())
         .add_systems(PostStartup, setup)
+        .add_observer(skirt::bind)
+        .add_systems(Last, skirt::dump.run_if(resource_exists::<skirt::Trace>))
+        .add_systems(
+            PostUpdate,
+            skirt::apply
+                .after(update_turn)
+                .before(bevy::transform::TransformSystems::Propagate)
+                .run_if(resource_exists::<skirt::Trace>),
+        )
         .add_systems(
             PostUpdate,
             update_turn
@@ -73,7 +83,7 @@ fn update_turn(
         } else {
             *elapsed += time.delta();
         }
-        let end = 600;
+        let end = if args.skirt_trace.is_some() { 120 } else { 600 };
         (elapsed.as_nanos() * u128::from(crate::motion::TICK_HZ) / 1_000_000_000).min(end) as u32
     } else {
         target.0

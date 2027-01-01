@@ -61,6 +61,8 @@ enum View {
     Ear,
     Bust,
     Tail,
+    Skirt,
+    Motion,
     Original,
 }
 
@@ -131,8 +133,17 @@ struct Args {
     #[arg(long, requires = "orbit", conflicts_with_all = ["turn_tick", "extended", "raytracing", "nylon", "leg_view"])]
     play_turn: bool,
     /// Ease the 60-degree turn in and out over the same half second (no trace playback).
-    #[arg(long, requires = "turn_motion")]
+    #[arg(long, requires = "turn_motion", conflicts_with = "skirt_trace")]
     smooth_turn: bool,
+    /// Replay a 121-frame C2c world-space skirt trace with the turn.
+    #[arg(long)]
+    skirt_trace: Option<PathBuf>,
+    /// Number of stationary pre-roll frames stored before the 121-frame turn.
+    #[arg(long, requires = "skirt_trace", default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=120))]
+    skirt_warmup: u32,
+    /// Audit the posed render vertices (world metres) during a headless sequence.
+    #[arg(long, requires_all = ["skirt_trace", "turn_end"])]
+    skirt_dump: Option<PathBuf>,
     /// Rigid control at exactly the same turn pose, without ponytail simulation.
     #[arg(long, requires = "turn_tick")]
     rigid_tail: bool,
@@ -157,6 +168,18 @@ fn main() {
     let mut app = App::new();
 
     let mut args = Args::parse();
+    if args.skirt_trace.is_some()
+        && !args.play_turn
+        && args.turn_end.or(args.turn_tick).is_none_or(|t| t > 120)
+    {
+        use clap::CommandFactory;
+        Args::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--skirt-trace requires --play-turn or turn ticks in 0..=120",
+            )
+            .exit();
+    }
     if let (Some(first), Some(end)) = (args.turn_tick, args.turn_end) {
         if end < first || args.samples != 1 {
             use clap::CommandFactory;
@@ -285,6 +308,8 @@ fn setup_camera(mut commands: Commands, args: Res<Args>, mut images: ResMut<Asse
         View::Ear => (Vec3::new(0.05, 18.74, 0.10), 66.0, 9.0, -1.15, 11.5),
         View::Bust => (Vec3::new(0.0, 17.77, 0.0), -16.0, 13.0, 0.70, 24.0),
         View::Tail => (Vec3::new(-0.65, 18.35, -1.1), -144.0, 12.0, 0.25, 24.0),
+        View::Skirt => (Vec3::new(0.0, 12.55, -0.2), 30.0, 13.0, 1.35, 23.0),
+        View::Motion => (Vec3::new(0.0, 15.62, -0.45), -108.0, 22.0, 0.65, 29.0),
         View::Original => (Vec3::new(0.0, 15.0, 0.0), 0.0, 20.0, 3.0, 45.0),
     };
     let (sin, cos) = yaw.to_radians().sin_cos();
