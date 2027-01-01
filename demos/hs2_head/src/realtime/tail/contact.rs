@@ -211,6 +211,7 @@ fn load(dir: &std::path::Path, name: &str) -> Surface {
 #[cfg(test)]
 mod curl_probe;
 mod fringe_probe;
+mod smooth_probe;
 
 #[test]
 #[ignore = "use tools/verify_contact.py to prepare head and torso triangles"]

@@ -246,6 +246,33 @@ fn curl_replay_preserves_tail_and_resets() {
 }
 
 #[test]
+fn curl_smooth_combined_seek_reset() {
+    let (source, _) = decode(&read_asset()).unwrap();
+    let start = || {
+        let mut turn = dynamics::Turn::bind(&source, false).unwrap();
+        turn.smooth_start();
+        turn.enable_curls(&source).unwrap();
+        turn.enable_fringe(&source).unwrap();
+        turn
+    };
+    let mut player = start();
+    let mut mesh = source.clone();
+    for tick in [0, 30, 33, 40, 45, 60, 64, 120, 0, 40, 64, 120] {
+        let yaw = player.seek(&mut mesh, tick).unwrap();
+        let mut direct = source.clone();
+        assert_eq!(start().seek(&mut direct, tick), Some(yaw));
+        unchanged(&mesh, &direct);
+        unchanged_payload(&source, &mesh);
+        if tick <= 30 {
+            unchanged(&mesh, &source);
+        }
+        if tick == 40 {
+            assert!((yaw.to_degrees() - 60. * 7. / 27.).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
 fn curl_ribbons_follow_groom_parameter() {
     let (mut mesh, _) = decode(&read_asset()).unwrap();
     let binding = curls::bind::<7>(&mesh).unwrap();

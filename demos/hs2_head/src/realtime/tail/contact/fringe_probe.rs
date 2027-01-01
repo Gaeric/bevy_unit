@@ -13,6 +13,10 @@ fn measure_fringe() {
     let mut turn = dynamics::Turn::bind(&mesh, false).unwrap();
     turn.enable_curls(&mesh).unwrap();
     turn.enable_fringe(&mesh).unwrap();
+    let mut smooth = env::var_os("HS2_SMOOTH_PROBE").map(|_| {
+        turn.smooth_start();
+        super::smooth_probe::Probe::new(&dir, &mesh)
+    });
     let last = 120;
     let mut log = BufWriter::new(fs::File::create_new(dir.join("hits.csv")).unwrap());
     writeln!(log, "tick,group,zone,part,gap_m,hair,body,contacts").unwrap();
@@ -21,7 +25,10 @@ fn measure_fringe() {
     let ear = load(&dir, "ear");
     let indices: Vec<_> = mesh.indices().unwrap().iter().collect();
     for tick in 0..=last {
-        turn.seek(&mut mesh, tick).unwrap();
+        let yaw = turn.seek(&mut mesh, tick).unwrap();
+        if let Some(probe) = &mut smooth {
+            probe.sample(tick, yaw, &mesh, &head, &ear);
+        }
         let xyz = |id| mesh.attribute(id).unwrap().as_float3().unwrap();
         let pos = xyz(Mesh::ATTRIBUTE_POSITION);
         let normals = xyz(Mesh::ATTRIBUTE_NORMAL);
